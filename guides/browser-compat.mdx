@@ -1,0 +1,116 @@
+---
+title: "Browser Compatibility"
+---
+
+LayoutSans runs anywhere JavaScript runs — browser, Node, Bun, Deno, and Cloudflare Workers. The core layout engine (`engine.compute()`) has zero browser dependencies. Interactive features (selection, clipboard, search, shadow accessibility tree) require a browser with Canvas 2D support.
+
+**Minimum browser versions: Chrome 66, Firefox 63, Safari 13.1.**
+
+---
+
+## Feature compatibility table
+
+| Feature | Chrome | Firefox | Safari |
+|---|---|---|---|
+| Canvas 2D (`ctx.fillRect`, `ctx.fillText`, …) | all | all | all |
+| `navigator.clipboard.writeText()` | 66+ | 63+ | 13.1+ |
+| `requestIdleCallback` | 47+ | 55+ | setTimeout fallback |
+| `document.fonts.ready` | 35+ | 41+ | 10+ |
+| Shadow Semantic Tree / `aria-live` | all | all | all |
+
+---
+
+## Fallbacks
+
+### `requestIdleCallback` → `setTimeout`
+
+`engine.buildIndex()` schedules R-Tree construction using `requestIdleCallback` when available. Safari does not implement `requestIdleCallback`. LayoutSans detects this at runtime and falls back to `setTimeout(build, 0)`, which defers construction to the next task queue turn without blocking the current frame.
+
+```ts
+// From engine.ts — automatic, no action required from you
+if (typeof requestIdleCallback !== 'undefined') {
+  requestIdleCallback(() => build(), { timeout: 100 })
+} else {
+  setTimeout(build, 0)
+}
+```
+
+The result is identical: `buildIndex()` resolves after the first idle slot (or next task), and any hit-tests that arrived in the meantime are queued and replayed automatically.
+
+### `navigator.clipboard.writeText()` → `execCommand('copy')`
+
+`engine.copySelectedText()` first attempts `navigator.clipboard.writeText()`, which requires a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts) (HTTPS or `localhost`). On older browsers or non-secure contexts, LayoutSans falls back to the legacy `execCommand('copy')` path via the proxy caret textarea.
+
+<Note>
+`navigator.clipboard` requires HTTPS in production. On `localhost` it is available even without TLS. If you deploy to a plain HTTP origin, the `execCommand` fallback handles copy silently.
+</Note>
+
+---
+
+## Non-browser environments
+
+LayoutSans is a pure TypeScript library with zero browser dependencies in its core.
+
+| Environment | Core layout (`compute()`) | Interactive features |
+|---|---|---|
+| **Browser** | ✅ | ✅ |
+| **Node.js** | ✅ | ❌ (no DOM / canvas) |
+| **Bun** | ✅ | ❌ |
+| **Deno** | ✅ | ❌ |
+| **Cloudflare Workers** | ✅ | ❌ |
+
+`createLayout`, `compute()`, and all solver logic (`solveFlex`, `solveGrid`, `solveMagazine`, `solveAbsolute`) work in any JS runtime. They produce a `BoxRecord[]` with no DOM involvement whatsoever.
+
+### SSR usage
+
+You can compute layouts server-side and serialize the resulting `BoxRecord[]` as JSON:
+
+```ts
+// server.ts (Node / Bun / Deno / Cloudflare Workers)
+import { createLayout } from 'layout-sans'
+
+const boxes = createLayout(root).compute()
+// Send boxes to the client as JSON
+return Response.json(boxes)
+```
+
+On the client, hydrate by passing the pre-computed records directly to your render loop — no need to call `compute()` again unless the layout changes.
+
+<Warning>
+If you use `usePretext()` for text measurement on the server, Pretext requires access to a `CanvasRenderingContext2D` to call `ctx.measureText`. In Node/Bun/Deno you will need a canvas implementation such as `node-canvas` (npm: `canvas`) or `skia-canvas`. Without it, `usePretext()` has no effect and text nodes fall back to character-count-based width estimation.
+</Warning>
+
+---
+
+## Interactive feature requirements
+
+The interactive text stack (`InteractionBridge`, `attachMouseHandlers`, `paintSelection`, etc.) requires:
+
+- A `<canvas>` element with a `CanvasRenderingContext2D`
+- `document` and `window` globals (standard browser environment)
+- `navigator.clipboard` or `document.execCommand` for clipboard copy
+
+None of the interactive APIs throw in non-browser environments — they will simply not initialize without a `canvas` argument.
+
+---
+
+## Tested screen readers
+
+The Shadow Semantic Tree is confirmed working with:
+
+- **VoiceOver** on macOS (Safari and Chrome)
+- **NVDA** on Windows (Chrome and Firefox)
+- **JAWS** on Windows (Chrome and Firefox)
+
+The shadow container uses `role="document"`, `aria-live="polite"`, and a skip-navigation link (`<a class="ls-skip">Skip to content</a>`) for WCAG 2.4.1 compliance.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Canvas Rendering" href="/guides/canvas-rendering">
+    Setting up DPR, the render loop, and the outline: none requirement.
+  </Card>
+  <Card title="Performance" href="/guides/performance">
+    Performance budgets and optimization tips for 100k-item layouts.
+  </Card>
+</CardGroup>

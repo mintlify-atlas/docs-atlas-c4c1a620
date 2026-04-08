@@ -1,0 +1,240 @@
+---
+title: "Virtualization"
+---
+
+Virtualization in LayoutSans means rendering only what the user can see. The engine always computes positions for every node in the tree — that is its job. Virtualization happens at two independent layers above the engine: the **canvas render loop** (what you paint) and the **Shadow Semantic Tree** (what the accessibility layer materializes as DOM nodes).
+
+---
+
+## The O(viewport) invariant
+
+Regardless of how many items are in your layout — 1,000 or 100,000 — LayoutSans maintains a hard ceiling of approximately **700 DOM nodes** in the document at any time. The number of canvas draw calls per frame scales with viewport height, not total item count.
+
+This invariant holds because:
+
+- `engine.compute()` returns a flat `BoxRecord[]` — a plain array of numbers. Computing positions does not create DOM nodes.
+- The canvas render loop decides which records to paint. Only visible records need a draw call.
+- The `ShadowSemanticTree` mounts only nodes whose `BoxRecord` overlaps the current viewport ± a buffer. Off-screen nodes are unmounted and their DOM elements are returned to a reuse pool.
+
+---
+
+## Viewport culling in the render loop
+
+`engine.compute()` runs for the entire tree. After that, painting is your responsibility. Only call Canvas 2D APIs for records that overlap the visible viewport.
+
+```ts
+const scrollY    = 10_000   // current scroll offset
+const viewportH  = 800      // canvas height in CSS pixels
+
+for (const record of boxes) {
+  // Skip records entirely above the viewport
+  if (record.y + record.height < scrollY) continue
+  // Skip records entirely below the viewport
+  if (record.y > scrollY + viewportH) continue
+
+  // Paint only visible records
+  paintRecord(ctx, record, scrollY)
+}
+```
+
+This is the entire virtualization implementation for a simple list. LayoutSans has already computed every position — you just skip the draw calls for records that aren't on screen.
+
+<Note>
+`compute()` still runs for all items every time you re-call it. Virtualization only skips **painting**. If your layout never changes (a static list that only scrolls), call `compute()` once and reuse the result on every frame.
+</Note>
+
+---
+
+## Virtualized list render loop
+
+The demo in `demo/virtualization.ts` shows the full pattern for 100,000 variable-height items:
+
+```ts
+import { createLayout } from 'layout-sans'
+import type { Node } from 'layout-sans'
+
+// 1. Build the full layout tree (no DOM involved)
+const ITEM_COUNT = 100_000
+const children: Node[] = []
+for (let i = 0; i < ITEM_COUNT; i++) {
+  children.push({
+    type: 'box',
+    width: 800,
+    height: 40 + (i % 7) * 24,  // variable height
+  })
+}
+
+const root: Node = {
+  type: 'flex',
+  direction: 'column',
+  width: 800,
+  gap: 8,
+  children,
+}
+
+// 2. Compute all positions once — < 50 ms for 100k items
+const engine = createLayout(root)
+const boxes  = engine.compute()
+
+// boxes[0] is the root container — its height is the total scroll height
+const totalHeight = boxes[0]!.height
+console.log(`Scroll height: ${totalHeight}px`)   // e.g. 8,396,008 px
+
+// 3. RAF loop — only paint what's visible
+let scrollY = 0
+
+function paintFrame() {
+  ctx.clearRect(0, 0, CW, CH)
+
+  for (const record of boxes) {
+    if (record.nodeId === '0') continue            // skip root container
+    if (record.y + record.height < scrollY) continue
+    if (record.y > scrollY + CH) continue
+
+    ctx.fillStyle = '#f0f0f0'
+    ctx.fillRect(record.x, record.y - scrollY, record.width, record.height)
+  }
+}
+
+// 4. Wire scroll
+canvas.addEventListener('wheel', (e) => {
+  scrollY = Math.max(0, Math.min(scrollY + e.deltaY, totalHeight - CH))
+  requestAnimationFrame(paintFrame)
+})
+
+requestAnimationFrame(paintFrame)
+```
+
+At 100,000 items, the viewport filter leaves roughly **12–18 records** to paint per frame at a typical list item height — independent of total item count.
+
+---
+
+## O(log n) hit-testing with the R-Tree
+
+Iterating all 100,000 records on every `mousemove` to find which node the cursor is over would be O(n). LayoutSans provides an R-Tree spatial index for O(log n) point queries.
+
+### Build the index
+
+Call `buildIndex()` once after `compute()`. It runs off the critical path via `requestIdleCallback`, so it does not block the first paint.
+
+```ts
+const engine = createLayout(root)
+const boxes  = engine.compute()
+
+// Non-blocking — the index is ready sometime after the first idle callback
+engine.buildIndex()
+```
+
+### Use the index for hit-testing
+
+```ts
+canvas.addEventListener('mousemove', async (e) => {
+  const rect = canvas.getBoundingClientRect()
+  const x = e.clientX - rect.left
+  const y = e.clientY - rect.top + scrollY   // convert to world space
+
+  // O(log n) — returns nodeId[]
+  const [topId] = await engine.queryPoint(x, y)
+  if (topId) {
+    const record = engine.getAllRecords().find(r => r.nodeId === topId)
+    // ... handle hover
+  }
+})
+```
+
+`queryPoint` returns a `Promise` so it is safe to call before `buildIndex()` resolves. Queries that arrive while the index is still building are queued and automatically replayed the moment the index is ready.
+
+### The off-critical-path pattern
+
+<Steps>
+  <Step title="Paint the first frame immediately">
+    Call `compute()` and start the RAF loop right away. Users see content without waiting for the index.
+
+    ```ts
+    const boxes = engine.compute()
+    requestAnimationFrame(paintFrame)
+    ```
+  </Step>
+
+  <Step title="Build the index during idle time">
+    `buildIndex()` uses `requestIdleCallback` internally. You do not need to wrap it yourself.
+
+    ```ts
+    engine.buildIndex()
+    // Falls back to setTimeout(build, 0) in Safari where
+    // requestIdleCallback is not available
+    ```
+  </Step>
+
+  <Step title="Hit-test as normal — queries are auto-queued">
+    ```ts
+    canvas.addEventListener('mousemove', async (e) => {
+      const [id] = await engine.queryPoint(worldX, worldY)
+      // This resolves immediately once the index is ready,
+      // even if buildIndex() has not resolved yet
+    })
+    ```
+  </Step>
+</Steps>
+
+---
+
+## Shadow Semantic Tree virtualization
+
+The Shadow Semantic Tree (`ShadowSemanticTree`) is the accessibility layer that makes pure-canvas content readable by screen readers and keyboard-navigable via Tab. It maintains the O(viewport) DOM node invariant at the accessibility layer.
+
+### How it works
+
+On every call to `bridge.sync(scrollY)`, the Shadow Semantic Tree:
+
+1. Computes a world-space Y window: `[scrollY − buffer, scrollY + viewportH + buffer]` where buffer = 3 × viewportH.
+2. Walks the `BoxRecord[]` and collects nodes whose Y range overlaps the window and whose `nodeType` is `text`, `heading`, or `link`.
+3. **Unmounts** any currently-mounted shadow node whose record has scrolled out of the window — its DOM element is returned to the reuse pool.
+4. **Mounts** any newly-in-window node by claiming a pooled element, writing `textContent` and attributes, and positioning it via `transform: translate(x, y)`.
+
+No DOM layout is ever triggered during scroll — elements use `transform` only, which is compositor-only and never causes a reflow.
+
+### Node cap
+
+The hard ceiling is **600 shadow DOM nodes** at any time. If the window would contain more (e.g. very short items and a very tall viewport), the buffer multiplier is shrunk proportionally until the total stays within budget.
+
+```
+MAX_SHADOW_NODES = 600
+BUFFER_VIEWPORTS = 3   (±3 viewport heights above and below the visible area)
+```
+
+### Node mapping
+
+| BoxRecord nodeType | Shadow DOM element |
+|---|---|
+| `text` | `<p>` |
+| `heading` | `<h1>` – `<h6>` |
+| `link` | `<a>` (pointer-events: auto, Tab-focusable) |
+| `box`, `flex`, `grid`, `magazine`, `absolute` | not materialized (no semantic content to expose) |
+
+---
+
+## Performance numbers
+
+Measured on Chrome 120, M1 MacBook Pro, 100,000 variable-height items:
+
+| Metric | Result |
+|---|---|
+| `engine.compute()` | < 50 ms for 100k items |
+| Items visible per frame (typical viewport) | ~15 |
+| DOM node count (shadow tree) | ≤ 700 |
+| `buildIndex()` | < 15 ms (runs during idle time) |
+| `queryPoint()` hit-test (p95) | < 0.5 ms |
+
+---
+
+## Summary
+
+<CardGroup cols={2}>
+  <Card title="Canvas Rendering" href="/guides/canvas-rendering">
+    Full render loop example and how to paint each BoxRecord node type.
+  </Card>
+  <Card title="Performance" href="/guides/performance">
+    Full performance budget table and tips for staying under frame-time targets.
+  </Card>
+</CardGroup>

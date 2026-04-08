@@ -1,0 +1,209 @@
+---
+title: "Interactive Text Overview"
+---
+
+LayoutSans v0.2 adds a complete interactive text stack on top of the pure-canvas renderer. Every feature operates with zero visible DOM layout and O(viewport) DOM node count regardless of the total number of items in the layout tree.
+
+## Capabilities
+
+| Feature | Description |
+|---|---|
+| **Text selection** | Mouse drag, double-click word-select, Shift+click extend, Ctrl/Cmd+A select all |
+| **Clipboard copy** | Ctrl/Cmd+C on desktop; native long-press teardrop handles on mobile |
+| **Ctrl+F search** | Intercepts the browser's native find dialog; highlights matches on canvas |
+| **Hyperlinks** | Click navigation with `onLinkClick` override; Tab-key keyboard nav |
+| **Screen reader accessibility** | Virtualized shadow semantic tree; VoiceOver, NVDA, JAWS compatible |
+
+<Note>
+  The total DOM node count stays at or below **700 nodes** regardless of how many items the layout tree contains. The shadow semantic tree virtualizes only the content overlapping the current viewport ± 3 viewport heights, with a hard cap of 600 nodes.
+</Note>
+
+## Complete setup
+
+The following example is the canonical v0.2 interactive text setup from the README. It covers every step from font loading to the RAF loop.
+
+```ts
+import {
+  createLayout,
+  InteractionBridge,
+  attachMouseHandlers,
+  paintSelection,
+  paintSearchHighlights,
+  paintFocusRing,
+} from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+// 1. Wait for web fonts — glyph widths are read at compute() time.
+await document.fonts.ready
+
+// 2. Build engine + spatial index
+const engine = createLayout(root).usePretext(pretext)
+const boxes  = engine.compute()
+await engine.buildIndex()
+
+// 3. Mount bridge (clipboard, search, shadow a11y tree)
+const bridge = new InteractionBridge(canvas, engine, {
+  searchUI: true,
+  onScrollTo:        (y) => { scrollY = y; repaint() },
+  requestRepaint:    repaint,
+  onSelectionChange: (text) => console.log('selected:', text),
+})
+
+// 4. Attach mouse handlers (selection drag, link click, double-click word-select)
+const detach = attachMouseHandlers({
+  canvas,
+  engine,
+  getScrollY:     () => scrollY,
+  requestRepaint: repaint,
+})
+
+// 5. RAF loop — paint canvas, then sync bridge
+function loop() {
+  paintCanvasFrame()
+
+  const sel = engine.selection.get()
+  if (sel) {
+    paintSelection(
+      ctx, sel, recordMap, engine.textLineMap,
+      engine.getOrderedTextNodeIds(), scrollY, CH, '#6c7aff55',
+    )
+  }
+
+  if (bridge.search.isOpen) {
+    paintSearchHighlights(
+      ctx, bridge.search.matches, bridge.search.activeIndex,
+      scrollY, CH, 'rgba(255,220,0,.4)', 'rgba(255,160,0,.7)',
+    )
+  }
+
+  bridge.sync(scrollY)   // always AFTER painting
+  requestAnimationFrame(loop)
+}
+```
+
+## Setup requirements
+
+Five invariants must hold for the interactive stack to work correctly. Violating any one of them produces subtle coordinate-system bugs that are difficult to diagnose.
+
+<Steps>
+  <Step title="Wait for web fonts before engine.compute()">
+    `engine.compute()` reads real glyph widths through `ctx.measureText`. If fonts are still downloading at call time, widths are computed against the system fallback font and cached incorrectly in `textLineMap`. Selection rects and search highlights will land at shifted positions once the real font paints.
+
+    ```ts
+    // Module (async) context:
+    await document.fonts.ready
+
+    // Non-async context:
+    document.fonts.ready.then(initEngine)
+    ```
+  </Step>
+
+  <Step title="outline: none on the canvas element">
+    When the canvas has `tabindex="0"` and a parent container has `overflow: hidden`, the browser's default focus ring appears as an inset border. This misaligns `getBoundingClientRect()` and shifts every subsequent mouse hit-test.
+
+    ```css
+    canvas { outline: none; }
+    ```
+
+    The shadow semantic tree draws its own accessible focus rings via `paintFocusRing()`, so removing the native outline does not harm keyboard accessibility.
+  </Step>
+
+  <Step title="preventScroll: true on all .focus() calls inside the canvas wrapper">
+    `overflow: hidden` creates an implicit scroll container. Any `.focus()` call inside the wrapper without `preventScroll: true` can silently scroll the container, drifting the canvas coordinate system relative to the mouse.
+
+    ```ts
+    canvas.focus({ preventScroll: true })
+    proxyCaret.focus({ preventScroll: true })
+    ```
+
+    `InteractionBridge` handles this internally for the Proxy Caret. You only need to apply it to any `.focus()` calls in your own code that target elements inside the canvas wrapper.
+  </Step>
+
+  <Step title="Canvas DPR setup">
+    LayoutSans computes all positions in CSS pixels. The canvas physical resolution must be scaled by the device pixel ratio, and the 2D context transform must match, so that CSS-pixel coordinates from `getBoundingClientRect()` map 1:1 to canvas drawing coordinates.
+
+    ```ts
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+
+    canvas.width  = containerWidth  * dpr
+    canvas.height = containerHeight * dpr
+    canvas.style.width  = containerWidth  + 'px'
+    canvas.style.height = containerHeight + 'px'
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ```
+  </Step>
+
+  <Step title="bridge.sync() after painting, never before">
+    `bridge.sync(scrollY)` updates the shadow semantic tree's DOM node positions. Calling it before painting can trigger a browser layout recalculation that shifts the canvas element's position before `getBoundingClientRect()` is read by mouse handlers on the same tick, corrupting hit-test coordinates.
+
+    ```ts
+    // RAF loop — correct order:
+    paintCanvasFrame()
+    paintSelection(...)
+    paintSearchHighlights(...)
+    bridge.sync(scrollY)   // last
+    ```
+  </Step>
+</Steps>
+
+## RAF loop pattern
+
+The recommended animation loop structure keeps all canvas work before `bridge.sync()` and uses a single `requestAnimationFrame` tail-call.
+
+```ts
+let scrollY = 0
+let rafPending = false
+
+function repaint() {
+  if (!rafPending) {
+    rafPending = true
+    requestAnimationFrame(loop)
+  }
+}
+
+function loop() {
+  rafPending = false
+
+  // 1. Clear and paint background + content
+  ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr)
+  paintContent(ctx, boxes, scrollY)
+
+  // 2. Paint interaction overlays (before text glyphs)
+  const sel = engine.selection.get()
+  if (sel) {
+    paintSelection(ctx, sel, recordMap, engine.textLineMap,
+                   engine.getOrderedTextNodeIds(), scrollY, canvas.clientHeight)
+  }
+
+  if (bridge.search.isOpen && bridge.search.matches.length > 0) {
+    paintSearchHighlights(ctx, bridge.search.matches, bridge.search.activeIndex,
+                          scrollY, canvas.clientHeight)
+  }
+
+  // 3. Paint text glyphs above overlays
+  paintTextGlyphs(ctx, boxes, scrollY)
+
+  // 4. Paint focus ring on top of everything
+  if (bridge.focusController.activeFocusNodeId) {
+    bridge.focusController.paintActive(ctx, scrollY)
+  }
+
+  // 5. Sync shadow tree — always last
+  bridge.sync(scrollY)
+}
+```
+
+## Pages in this section
+
+<CardGroup cols={2}>
+  <Card title="Text Selection" href="/interactive/selection">
+    Mouse drag, clipboard copy, mobile long-press, and the full selection API.
+  </Card>
+  <Card title="Full-Text Search" href="/interactive/search">
+    Ctrl+F interception, match navigation, and canvas highlight painting.
+  </Card>
+  <Card title="Accessibility" href="/interactive/accessibility">
+    Shadow semantic tree, screen reader support, and keyboard focus rings.
+  </Card>
+</CardGroup>

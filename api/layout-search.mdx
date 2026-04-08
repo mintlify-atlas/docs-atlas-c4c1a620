@@ -1,0 +1,381 @@
+---
+title: "LayoutSearch"
+description: "In-memory full-text search engine with animated match navigation and an optional built-in search panel."
+---
+
+`LayoutSearch` is the in-memory full-text search engine for LayoutSans. It walks `BoxRecord[]` in document order, matches text using `String.indexOf()`, and converts character offsets to pixel rectangles using pre-computed `TextLineData` — zero `measureText()` calls in the search hot path.
+
+Match highlights are painted on the canvas via `paintSearchHighlights()`. `LayoutSearch` owns no canvas state itself; it only produces `SearchMatchRect[]` that the caller's RAF loop consumes.
+
+## Accessing the instance
+
+`LayoutSearch` is created and owned by `InteractionBridge`. Access it via `bridge.search`:
+
+```ts
+const bridge = new InteractionBridge(canvas, engine, options)
+
+// bridge.search is the LayoutSearch instance.
+const search = bridge.search
+
+// Programmatically run a search:
+search.search('typography')
+
+// Navigate matches:
+search.nextMatch()
+search.prevMatch()
+search.goToMatch(3)
+```
+
+## Built-in search panel
+
+By default, `InteractionBridge` injects a floating search panel into the canvas container. The panel includes:
+
+- A text input with 50ms debounce
+- A "N of M" count label with ARIA live region
+- Previous (`‹`) and next (`›`) navigation buttons
+- A close (`×`) button
+
+**Keyboard shortcuts** are intercepted at `document` keydown capture phase, before the browser's native find-in-page dialog opens:
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl/Cmd+F` | Open panel (or focus input if already open) |
+| `Enter` | Next match |
+| `Shift+Enter` | Previous match |
+| `Ctrl/Cmd+G` | Next match (panel must be open) |
+| `Ctrl/Cmd+Shift+G` | Previous match |
+| `Escape` | Close panel |
+
+<Tip>
+  To opt out of the built-in panel and provide your own search UI, pass `searchUI: false` in `InteractionOptions`. You can then call `search.search()`, `search.goToMatch()`, and related methods directly.
+</Tip>
+
+## Constructor options
+
+When constructing `LayoutSearch` directly (advanced use), pass `SearchConstructorOptions`:
+
+```ts
+import { LayoutSearch } from 'layout-sans'
+
+const search = new LayoutSearch(engine, containerElement, {
+  onScrollTo:    (y) => { scrollY = y; requestRepaint() },
+  getScrollY:    () => scrollY,
+  getViewportH:  () => canvas.clientHeight,
+  searchUI:      false,   // provide your own UI
+  scrollDuration: 200,
+})
+```
+
+<ParamField path="onScrollTo" type="(y: number) => void" required>
+  Called on every animation frame during a scroll-to-match animation, and once synchronously by `goToMatch()` when `scrollDuration` is `0`. The caller must update their `scrollY` state and schedule a repaint.
+</ParamField>
+
+<ParamField path="getScrollY" type="() => number" required>
+  Returns the current vertical scroll offset in world-space pixels. Called once at the start of each scroll animation to determine the starting position.
+</ParamField>
+
+<ParamField path="getViewportH" type="() => number" required>
+  Returns the canvas viewport height in CSS pixels. Used to center the active match vertically. Called once per `goToMatch()`.
+</ParamField>
+
+<ParamField path="searchUI" type="boolean" default="true">
+  Set to `false` to disable the built-in search panel HTML. Useful when providing a custom search UI.
+</ParamField>
+
+<ParamField path="scrollDuration" type="number" default="200">
+  Duration of the scroll-to-match animation in milliseconds. Set to `0` to jump instantly (one synchronous `onScrollTo` call).
+</ParamField>
+
+<ParamField path="inactiveMatchColor" type="string" default="'rgba(255, 220, 0, 0.45)'">
+  Canvas fill color for non-active match highlights.
+</ParamField>
+
+<ParamField path="activeMatchColor" type="string" default="'rgba(255, 165, 0, 0.75)'">
+  Canvas fill color for the currently active match highlight.
+</ParamField>
+
+<ParamField path="onOpenChange" type="(open: boolean) => void">
+  Called whenever the search panel opens or closes. Useful for hiding other overlays.
+</ParamField>
+
+<ParamField path="onMatchesChange" type="(count: number) => void">
+  Called after every `search()` with the total match count. Useful for external match-count displays.
+</ParamField>
+
+<ParamField path="onActiveChange" type="(index: number, total: number) => void">
+  Called after the active match index changes. `index` is 0-based.
+</ParamField>
+
+<ParamField path="requestRepaint" type="() => void">
+  Called when the panel closes (to erase highlights) and when search results change while the panel is open. If omitted, callers are responsible for repainting on the next frame.
+</ParamField>
+
+## Methods
+
+### search
+
+```ts
+search(query: string, opts?: SearchOptions): SearchMatchRect[]
+```
+
+Run a full-text search across all text and heading nodes in document order. Returns all matches with their pixel rects. Results are also stored in `search.matches` and the panel count label is updated.
+
+<ParamField path="query" type="string" required>
+  The string to search for. An empty string clears all matches.
+</ParamField>
+
+<ParamField path="opts" type="SearchOptions">
+  <Expandable title="SearchOptions properties">
+    <ResponseField name="caseSensitive" type="boolean" default="false">
+      When `false` (default), the search is case-insensitive. Set to `true` to require exact case.
+    </ResponseField>
+    <ResponseField name="wholeWord" type="boolean" default="false">
+      When `true`, only match complete words. The characters immediately surrounding the match (if present) must be non-word characters (`\W` equivalent, ASCII-only).
+    </ResponseField>
+  </Expandable>
+</ParamField>
+
+The last query and options are stored internally and re-run automatically when `rebuild()` is called after a layout change.
+
+---
+
+### nextMatch
+
+```ts
+nextMatch(): void
+```
+
+Advance to the next match, wrapping around at the end. Triggers a 200ms cubic ease-out scroll animation to center the match in the viewport.
+
+---
+
+### prevMatch
+
+```ts
+prevMatch(): void
+```
+
+Move to the previous match, wrapping around at the start.
+
+---
+
+### goToMatch
+
+```ts
+goToMatch(index: number): void
+```
+
+Jump to a specific match by 0-based index. Wraps around if `index` is out of range. Scrolls the canvas to vertically center the match in the viewport using a cubic ease-out animation over `scrollDuration` milliseconds (default: 200ms).
+
+<ParamField path="index" type="number" required>
+  Zero-based match index. Negative values and out-of-range values wrap correctly.
+</ParamField>
+
+---
+
+### openPanel
+
+```ts
+openPanel(): void
+```
+
+Show the built-in search panel and focus its input. If the panel is already open, focuses and selects the input text. Also triggered by `Ctrl/Cmd+F`.
+
+---
+
+### closePanel
+
+```ts
+closePanel(): void
+```
+
+Hide the search panel and clear all match highlights. Calls `requestRepaint()` if configured.
+
+---
+
+### rebuild
+
+```ts
+rebuild(): void
+```
+
+Re-run the last query against the current engine state. Call this after `engine.compute()` to keep highlights current when the layout changes. Safe to call with an empty last query (no-op).
+
+---
+
+### destroy
+
+```ts
+destroy(): void
+```
+
+Remove all event listeners and the panel DOM node. Call when unmounting the canvas.
+
+## Properties
+
+<ResponseField name="matches" type="SearchMatchRect[]">
+  All matches from the most recent `search()` call, in document order. Read by the caller's RAF loop to paint highlights. Empty array when no search has been run or the panel is closed.
+</ResponseField>
+
+<ResponseField name="activeIndex" type="number">
+  Zero-based index of the currently highlighted match within `matches`.
+</ResponseField>
+
+<ResponseField name="isOpen" type="boolean">
+  `true` when the search panel is visible. The caller's RAF loop should call `paintSearchHighlights()` only when `isOpen` is `true` and `matches.length > 0`.
+</ResponseField>
+
+<ResponseField name="inactiveMatchColor" type="string">
+  Resolved inactive match highlight color. Pass this to `paintSearchHighlights()` when using a custom paint path.
+</ResponseField>
+
+<ResponseField name="activeMatchColor" type="string">
+  Resolved active match highlight color.
+</ResponseField>
+
+## Types
+
+### SearchMatchRect
+
+Each entry in `search.matches` describes a single match occurrence with its resolved pixel rectangle:
+
+```ts
+interface SearchMatchRect {
+  nodeId:    string  // The text/heading node containing the match.
+  charStart: number  // Start character offset within the node's textContent.
+  charEnd:   number  // Exclusive end character offset.
+  rect: {
+    x:      number  // World-space left edge of the match highlight rect.
+    y:      number  // World-space top edge.
+    width:  number  // Width in pixels.
+    height: number  // Height in pixels (typically one line height).
+  }
+}
+```
+
+<ResponseField name="nodeId" type="string" required>
+  The ID of the text or heading node containing this match.
+</ResponseField>
+
+<ResponseField name="charStart" type="number" required>
+  Zero-based start character offset within the node's `textContent`.
+</ResponseField>
+
+<ResponseField name="charEnd" type="number" required>
+  Exclusive end character offset (i.e. `textContent.slice(charStart, charEnd)` gives the matched string).
+</ResponseField>
+
+<ResponseField name="rect" type="{ x: number; y: number; width: number; height: number }" required>
+  Pixel rectangle in world space (scroll not yet applied). Height equals one `lineHeight`. For multi-line matches, only the first line is covered; call `charRangeToRect()` per line for a full multi-line highlight.
+  <Expandable title="rect properties">
+    <ResponseField name="x" type="number" required>World-space left edge in pixels.</ResponseField>
+    <ResponseField name="y" type="number" required>World-space top edge in pixels.</ResponseField>
+    <ResponseField name="width" type="number" required>Width in pixels.</ResponseField>
+    <ResponseField name="height" type="number" required>Height in pixels.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+## Painting search highlights
+
+In your RAF loop, after painting background and content, call `paintSearchHighlights()` when the search panel is open:
+
+```ts
+function paint(ctx: CanvasRenderingContext2D, scrollY: number) {
+  // 1. Clear and paint background + content.
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  paintLayout(ctx, records, scrollY)
+
+  // 2. Paint selection highlights.
+  paintSelection(ctx, engine.selection.get(), engine.textLineMap, scrollY)
+
+  // 3. Paint search highlights (only when panel is open).
+  if (bridge.search.isOpen && bridge.search.matches.length > 0) {
+    paintSearchHighlights(
+      ctx,
+      bridge.search.matches,
+      bridge.search.activeIndex,
+      scrollY,
+      canvas.clientHeight,
+    )
+  }
+
+  // 4. Sync the OS bridge.
+  bridge.sync(scrollY)
+}
+```
+
+## Custom search UI
+
+To build your own search panel, opt out of the built-in UI and wire your components to the `LayoutSearch` API:
+
+<CodeGroup>
+
+```ts configuration
+const bridge = new InteractionBridge(canvas, engine, {
+  searchUI: false,  // disable built-in panel
+  onMatchesChange: (count) => {
+    setMatchCount(count)
+  },
+  onActiveChange: (index, total) => {
+    setActiveIndex(index)
+    setTotalMatches(total)
+  },
+  onOpenChange: (open) => {
+    setSearchPanelOpen(open)
+  },
+  requestRepaint: () => requestAnimationFrame(paint),
+})
+```
+
+```tsx React example
+function SearchBar({ bridge }) {
+  const [query, setQuery] = useState('')
+  const [count, setCount] = useState(0)
+  const [active, setActive] = useState(0)
+
+  useEffect(() => {
+    if (query.trim()) {
+      bridge.search.search(query)
+      setCount(bridge.search.matches.length)
+    } else {
+      setCount(0)
+    }
+  }, [query])
+
+  return (
+    <div className="search-bar">
+      <input
+        value={query}
+        onChange={e => setQuery(e.target.value)}
+        placeholder="Find…"
+      />
+      <span>{count > 0 ? `${active + 1} of ${count}` : ''}</span>
+      <button onClick={() => {
+        bridge.search.prevMatch()
+        setActive(bridge.search.activeIndex)
+      }}>‹</button>
+      <button onClick={() => {
+        bridge.search.nextMatch()
+        setActive(bridge.search.activeIndex)
+      }}>›</button>
+      <button onClick={() => bridge.search.closePanel()}>×</button>
+    </div>
+  )
+}
+```
+
+</CodeGroup>
+
+## Keyboard intercept details
+
+`LayoutSearch` attaches a single `keydown` listener at the document level in the **capture phase**. This fires before the browser processes the event for its own find-in-page dialog, so `Ctrl+F` opens the LayoutSans panel instead of the browser native dialog.
+
+<Warning>
+  The capture-phase listener is attached in the `LayoutSearch` constructor and removed in `destroy()`. Always call `bridge.destroy()` when unmounting the canvas to avoid orphaned event listeners.
+</Warning>
+
+The listener handles:
+- `Ctrl/Cmd+F` → `openPanel()`
+- `Ctrl/Cmd+G` (panel open) → `nextMatch()`
+- `Ctrl/Cmd+Shift+G` (panel open) → `prevMatch()`
+- `Escape` (panel open, focus inside panel) → `closePanel()`

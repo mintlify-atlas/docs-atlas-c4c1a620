@@ -1,97 +1,87 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "LayoutSans"
+description: "Pure TypeScript 2D flex/grid layout engine. Zero DOM. Zero WASM. Exact pixel positions for every node — with full interactive text selection, search, and screen-reader accessibility."
 ---
 
-## Setting up
+LayoutSans gives you CSS-style flex and grid layout without a browser. Pass a tree of nodes with flex/grid rules and get back exact pixel positions for every box. Works in Node, Bun, Deno, Cloudflare Workers, and the browser — anything that runs JavaScript.
 
-Get your documentation site up and running in minutes.
+**v0.2** adds a complete interactive text stack on top of the pure-canvas renderer: text selection, clipboard copy, Ctrl+F search, hyperlinks, and screen-reader accessibility — with O(viewport) DOM node count regardless of total item count.
 
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Installation" icon="package" href="/installation">
+    Install via npm and set up your first layout in minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Build a working flex layout and render it to canvas.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Node Types" icon="diagram-project" href="/nodes/flex">
+    Explore flex, grid, text, links, headings, and more.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api/create-layout">
+    Full reference for every export in the public API.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Why LayoutSans?
 
-Everything you need to create world-class documentation.
+<CardGroup cols={3}>
+  <Card title="No DOM, no WASM" icon="ban">
+    Skip browser layout reflows. No 300 kB Yoga WASM blob — just ~17 kB gzipped pure TypeScript.
+  </Card>
+  <Card title="Runs everywhere" icon="globe">
+    Node, Bun, Deno, Cloudflare Workers, browser — any JS runtime works.
+  </Card>
+  <Card title="Blazing fast" icon="bolt">
+    100,000 boxes in 46 ms. 30× faster than DOM layout. 2× faster than Yoga WASM.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Get started
 
-## Need inspiration?
+<Steps>
+  <Step title="Install the package">
+    ```bash
+    npm install layout-sans @chenglou/pretext
+    ```
+  </Step>
+  <Step title="Create your first layout">
+    ```ts
+    import { createLayout } from 'layout-sans'
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+    const boxes = createLayout({
+      type: 'flex', direction: 'row', width: 800, height: 600, gap: 16,
+      children: [
+        { type: 'box', flex: 1 },
+        { type: 'box', width: 240 },
+      ],
+    }).compute()
+
+    // boxes[0] → { nodeId: '0',   x: 0,   y: 0, width: 800, height: 600 }
+    // boxes[1] → { nodeId: '0.0', x: 0,   y: 0, width: 544, height: 600 }
+    // boxes[2] → { nodeId: '0.1', x: 560, y: 0, width: 240, height: 600 }
+    ```
+  </Step>
+  <Step title="Add interactive text (v0.2+)">
+    Enable full text selection, Ctrl+F search, and screen-reader accessibility on a canvas renderer.
+
+    See the [Interactive Text overview](/interactive/overview) to get started.
+  </Step>
+</Steps>
+
+## Performance
+
+| Scenario | LayoutSans | vs DOM | vs Yoga WASM |
+|---|---:|---:|---:|
+| 100 flex boxes | 0.27 ms | 30× faster | 3× faster |
+| 10,000 flex boxes | 4.82 ms | 166× faster | 2× faster |
+| 100,000 var-height | 46 ms | ∞ (crashes) | 2× faster |
+| Bundle size | ~17 kB gz | browser only | 300+ kB gz |
+
+<CardGroup cols={2}>
+  <Card title="Performance guide" icon="gauge-high" href="/guides/performance">
+    Understand the performance budget and optimization strategies.
+  </Card>
+  <Card title="Virtualization" icon="layer-group" href="/guides/virtualization">
+    Render 100k+ items with O(viewport) DOM nodes.
+  </Card>
+</CardGroup>

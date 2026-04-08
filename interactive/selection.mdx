@@ -1,0 +1,235 @@
+---
+title: "Text Selection"
+---
+
+LayoutSans renders text entirely on a `<canvas>`. There is no DOM text to select, so there is no `::selection` CSS pseudo-element. Instead, selection highlights are drawn as filled rectangles on the canvas using `ctx.fillRect`, and selection state is stored in an in-memory `SelectionState` object owned by the engine.
+
+## How canvas selection works
+
+The selection layer consists of three cooperating pieces:
+
+1. **`SelectionState`** — an in-memory store holding the current `SelectionRange` (anchor + focus cursors). The RAF loop reads it each frame; listeners are notified synchronously on every change.
+2. **`attachMouseHandlers()`** — canvas mouse event listeners that translate mouse coordinates into `SelectionCursor` positions via O(log n) R-Tree hit-testing and sub-glyph binary search. No `measureText()` calls occur in the mousemove hot path.
+3. **`paintSelection()`** — called inside the RAF loop to draw the filled highlight rects before text glyphs are painted, so glyphs render above the highlight exactly as browsers render `::selection`.
+
+## Selection workflow
+
+<Steps>
+  <Step title="Prepare the engine">
+    Call `usePretext()`, `compute()`, and `buildIndex()` before attaching any interaction handlers. The spatial R-Tree built by `buildIndex()` is required for sub-millisecond hit-testing.
+
+    ```ts
+    await document.fonts.ready
+
+    const engine = createLayout(root).usePretext(pretext)
+    const boxes  = engine.compute()
+    await engine.buildIndex()
+    ```
+  </Step>
+
+  <Step title="Attach mouse handlers">
+    `attachMouseHandlers()` registers `mousedown`, `mousemove`, `mouseup`, and `dblclick` listeners on the canvas. It returns a cleanup function to call on unmount.
+
+    ```ts
+    const detach = attachMouseHandlers({
+      canvas,
+      engine,
+      getScrollY:        () => scrollY,
+      getContentOffsetX: () => contentOffsetX,  // optional; default 0
+      requestRepaint:    repaint,
+      onLinkClick:       (href, target) => {
+        // Return false to prevent default navigation.
+        console.log('link clicked:', href)
+        return true
+      },
+    })
+
+    // On unmount:
+    detach()
+    ```
+  </Step>
+
+  <Step title="Paint the selection in your RAF loop">
+    Call `paintSelection()` after painting the background and box fills, but before painting text glyphs. This ensures text renders above the highlight.
+
+    ```ts
+    function loop() {
+      ctx.clearRect(0, 0, W, H)
+      paintBackground(ctx)
+
+      // Paint selection BEFORE glyphs:
+      const sel = engine.selection.get()
+      if (sel) {
+        paintSelection(
+          ctx,
+          sel,
+          recordMap,                        // Map<nodeId, BoxRecord>
+          engine.textLineMap,
+          engine.getOrderedTextNodeIds(),
+          scrollY,
+          canvas.clientHeight,
+          '#6c7aff55',                      // optional color override
+        )
+      }
+
+      paintTextGlyphs(ctx)
+      bridge.sync(scrollY)
+      requestAnimationFrame(loop)
+    }
+    ```
+  </Step>
+
+  <Step title="Read or react to selection state">
+    Poll `engine.selection.get()` at any time, or subscribe with `engine.selection.onChange()` for push notifications.
+
+    ```ts
+    // Poll
+    const range = engine.selection.get()  // SelectionRange | null
+
+    // Subscribe
+    const off = engine.selection.onChange(() => {
+      const range = engine.selection.get()
+      if (range) {
+        const text = /* extract via getSelectedText */ ''
+        statusBar.textContent = `${text.length} chars selected`
+      }
+    })
+
+    // Unsubscribe
+    off()
+    ```
+  </Step>
+</Steps>
+
+## Selection API
+
+### `engine.selection`
+
+<ParamField path="engine.selection.get()" type="SelectionRange | null">
+  Returns the current selection range, or `null` when nothing is selected. Safe to call every animation frame — no allocation.
+</ParamField>
+
+<ParamField path="engine.selection.onChange(fn)" type="() => void">
+  Subscribe to selection changes. `fn` is called synchronously inside every `set()` and `clear()` call. Returns an unsubscribe function.
+
+  ```ts
+  const off = engine.selection.onChange(() => {
+    console.log('selection changed')
+  })
+  off()  // unsubscribe
+  ```
+</ParamField>
+
+<ParamField path="engine.setSelection(startId, startChar, endId, endChar)" type="void">
+  Programmatically set the selection by node ID and grapheme-counted character offsets. Useful for programmatic "find and highlight" flows.
+
+  ```ts
+  engine.setSelection(
+    'node-0',  // start node ID
+    0,         // start char offset (grapheme-counted)
+    'node-2',  // end node ID
+    14,        // end char offset
+  )
+  ```
+</ParamField>
+
+<ParamField path="engine.clearSelection()" type="void">
+  Clear the selection. Notifies all `onChange` listeners synchronously.
+</ParamField>
+
+<ParamField path="engine.copySelectedText()" type="Promise<boolean>">
+  Write the selected text to the OS clipboard via `navigator.clipboard.writeText()`, with `document.execCommand('copy')` as a fallback. Resolves `true` on success.
+
+  ```ts
+  const copied = await engine.copySelectedText()
+  ```
+</ParamField>
+
+## `paintSelection()` signature
+
+```ts
+paintSelection(
+  ctx: CanvasRenderingContext2D,
+  sel: SelectionRange,
+  recordMap: ReadonlyMap<string, BoxRecord>,
+  textLineMap: ReadonlyMap<string, TextLineData>,
+  orderedTextNodeIds: readonly string[],
+  scrollY: number,
+  viewportH: number,
+  selectionColor?: string,   // default: system blue with alpha
+): void
+```
+
+All paint helpers must be called **before** drawing text glyphs so highlights sit beneath them. Pass `engine.getOrderedTextNodeIds()` to `orderedTextNodeIds` — this is the document-order array used to determine which nodes fall inside a cross-node selection range.
+
+## Clipboard: `InteractionBridge`
+
+`InteractionBridge` handles the OS-level clipboard integration. Construct it once after `buildIndex()`.
+
+```ts
+const bridge = new InteractionBridge(canvas, engine, {
+  onSelectionChange: (text) => console.log('selected:', text),
+})
+```
+
+### Desktop: Ctrl/Cmd+C
+
+`InteractionBridge` attaches a `keydown` listener in the capture phase (fires before browser defaults). On Ctrl/Cmd+C:
+
+1. The selected text is written into a hidden `<textarea>` (the Proxy Caret).
+2. The Proxy Caret is focused and its content selected.
+3. The browser's `copy` event fires; `clipboardData.setData()` writes the correct text.
+4. `navigator.clipboard.writeText()` is called as a belt-and-suspenders redundant path.
+5. Focus returns to the canvas.
+
+The Proxy Caret is a single `0×0` element (`opacity: 0`) injected as a sibling of the canvas. Its count does not scale with item count.
+
+### Mobile: long-press + native teardrop handles
+
+On touch devices, a 500 ms long-press on any text node:
+
+1. Expands the tap point to the nearest word boundary using Pretext segment `kinds`.
+2. Sets the canvas selection to that word.
+3. Populates the Proxy Caret with the node's text, positioned over the hit node in screen space.
+4. Focuses the Proxy Caret — the OS observes a focused text input with a non-collapsed selection and renders its native teardrop handles.
+5. A `selectionchange` listener maps textarea char offsets back to `SelectionCursor` values, keeping the canvas highlight synchronized with every handle drag.
+
+## Types
+
+### `SelectionCursor`
+
+```ts
+interface SelectionCursor {
+  nodeId:         string   // ID of the text or heading node
+  lineIndex:      number   // 0-based visual line within the node
+  segmentIndex:   number   // Pretext segment index within the line
+  graphemeIndex:  number   // Grapheme position within the segment
+  pixelX:         number   // Pre-computed canvas X for this cursor position
+}
+```
+
+### `SelectionRange`
+
+```ts
+interface SelectionRange {
+  anchor: SelectionCursor  // Where the drag started (mousedown)
+  focus:  SelectionCursor  // Where the drag currently ends (mousemove/mouseup)
+}
+```
+
+The selection is directional: `anchor` may be document-later than `focus` when the user drags upward. Call `normalizeSelection(range, orderedIds)` from `selection.ts` to get a canonical `[start, end]` pair in document order.
+
+## Keyboard shortcuts
+
+`attachMouseHandlers()` also registers `keydown` on the canvas and handles the following shortcuts automatically:
+
+<Tip>
+  **Double-click** expands the selection to the word under the cursor, using Pretext segment `kinds` to detect word boundaries. This correctly handles words that wrap across line breaks.
+</Tip>
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl/Cmd+A` | Select all text and heading nodes in document order |
+| `Ctrl/Cmd+C` | Copy selected text to clipboard (via `InteractionBridge`) |
+| `Shift+Click` | Extend the current selection from the anchor to the clicked position |
+| Double-click | Select the word under the cursor |

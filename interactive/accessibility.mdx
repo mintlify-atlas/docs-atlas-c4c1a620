@@ -1,0 +1,179 @@
+---
+title: "Accessibility"
+---
+
+A pure-canvas renderer has no DOM text — screen readers cannot traverse it. LayoutSans v0.2 solves this with the **Shadow Semantic Tree**: a virtualized, invisible DOM layer that mirrors the layout tree's semantic structure within the current viewport. Screen readers and keyboard navigation work against this shadow DOM while sighted users interact entirely with the canvas.
+
+## How the Shadow Semantic Tree works
+
+The `ShadowSemanticTree` class (managed automatically by `InteractionBridge`) maintains a pool of invisible DOM elements positioned over the canvas. On every animation frame (via `bridge.sync(scrollY)`):
+
+1. The world-space Y window is computed: `[scrollY − buffer, scrollY + viewportH + buffer]` where `buffer = 3 × viewportH`.
+2. Records whose bounding box overlaps the window are collected.
+3. Nodes that scrolled out of the window are unmounted (returned to the element pool).
+4. New nodes that entered the window are mounted from the pool.
+5. Positions are updated using `transform: translate(x, y)` only — no layout-triggering properties are written.
+
+The shadow tree never calls `getBoundingClientRect()`, `offsetHeight`, or any other DOM read that forces layout. All geometry comes from `BoxRecord` values.
+
+<Note>
+  **Hard cap: 600 nodes.** When the viewport window would require more than 600 shadow nodes, the ±3 viewport-height buffer is proportionally shrunk until the count fits within the cap. Total DOM node count across the entire page stays at or below **700 nodes** regardless of how many items are in the layout tree.
+</Note>
+
+## Node type mapping
+
+The shadow tree maps each LayoutSans node type to a semantically appropriate HTML element:
+
+| Node type | Shadow element | Notes |
+|---|---|---|
+| `text` | `<p>` | `textContent` set to `record.textContent` |
+| `heading` (level 1–6) | `<h1>`–`<h6>` | Tag chosen from `headingLevel` on the record |
+| `link` | `<a>` | `href`, `target`, `rel` forwarded; Tab-focusable |
+| `box` with aria | `<div role="…">` | Node ID assigned as element `id` |
+| Other containers | `<section>` | `id` set for `aria-describedby` chains |
+
+Nodes with types that carry no semantic content (e.g. bare `flex`, `grid`) are not materialized unless they carry explicit ARIA metadata.
+
+### Heading levels
+
+`HeadingNode.level` (1–6) maps directly to `<h1>`–`<h6>` in the shadow tree. A layout tree with this structure:
+
+```ts
+{ type: 'heading', level: 1, content: 'Introduction' }
+{ type: 'heading', level: 2, content: 'Getting started' }
+{ type: 'text',    content: 'Install with npm...' }
+```
+
+produces the following shadow DOM when scrolled into view:
+
+```html
+<h1 class="ls-shadow" style="transform: translate(0px, 40px)">Introduction</h1>
+<h2 class="ls-shadow" style="transform: translate(0px, 80px)">Getting started</h2>
+<p  class="ls-shadow" style="transform: translate(0px, 120px)">Install with npm...</p>
+```
+
+### Link accessible names
+
+`LinkNode.aria.label` is used as the accessible name when provided. When absent, the `href` value is used as the `<a>` text content fallback so screen readers announce a meaningful destination.
+
+```ts
+{
+  type: 'link',
+  href: 'https://example.com/docs',
+  aria: { label: 'Read the full documentation' },
+  children: [{ type: 'text', content: 'Docs' }],
+}
+```
+
+The shadow `<a>` will announce: *"Read the full documentation, link"*.
+
+## WCAG features
+
+| Feature | Implementation |
+|---|---|
+| **WCAG 2.4.1 Skip navigation** | A `.ls-skip` anchor (`href="#ls-content-start"`) is injected as the first child of the canvas wrapper. It appears visually only when focused (keyboard Tab). |
+| **`aria-live="polite"`** | The shadow container div carries `aria-live="polite"` and `aria-relevant="additions removals"` so screen readers announce content changes during scroll. |
+| **`role="document"`** | The shadow container uses `role="document"` with `aria-label="LayoutSans content region"` to give the region a meaningful landmark. |
+| **Search count announcements** | The built-in search panel's count label uses `aria-live="polite"` and `aria-atomic="true"` so screen readers read the match count after each search. |
+
+## Focus rings
+
+LayoutSans does not use the browser's native `:focus` outline for canvas links — the shadow `<a>` elements are invisible (`opacity: 0`). Instead, the `FocusController` tracks which shadow link holds keyboard focus and the RAF loop calls `paintFocusRing()` to draw a 2 px rounded rectangle on the canvas at the corresponding `BoxRecord` position.
+
+### How focus tracking works
+
+When a shadow `<a>` receives the DOM `focus` event, `shadow.ts` calls `focusController.setFocus(nodeId)`. The `FocusController` stores the `nodeId` and exposes it via `bridge.focusController.activeFocusNodeId`. On the next RAF tick the canvas loop reads this value and calls `paintFocusRing()`.
+
+When the `<a>` blurs, `focusController.clearFocus(nodeId)` is called. To prevent a one-frame ring flash during sequential Tab presses (blur on link A → focus on link B), clearing is deferred by one macrotask tick. If a new focus arrives before the timeout, the clear is cancelled.
+
+### Painting focus rings
+
+Add focus ring painting at the end of your RAF loop, after all other canvas content:
+
+```ts
+function loop() {
+  ctx.clearRect(0, 0, W, H)
+  paintContent(ctx)
+  paintSelection(...)
+  paintSearchHighlights(...)
+  paintTextGlyphs(ctx)
+
+  // Focus ring on top of everything:
+  if (bridge.focusController.activeFocusNodeId) {
+    bridge.focusController.paintActive(ctx, scrollY, '#0078d4')
+  }
+
+  bridge.sync(scrollY)
+  requestAnimationFrame(loop)
+}
+```
+
+Or call `paintFocusRing()` directly if you have the record:
+
+```ts
+import { paintFocusRing } from 'layout-sans'
+
+paintFocusRing(
+  ctx,
+  record,    // BoxRecord for the focused link
+  scrollY,
+  '#0078d4', // accent color (default: Windows blue)
+)
+```
+
+### `paintFocusRing()` signature
+
+```ts
+paintFocusRing(
+  ctx: CanvasRenderingContext2D,
+  record: BoxRecord,
+  scrollY: number,
+  accentColor?: string,  // default: '#0078d4'
+): void
+```
+
+The ring is drawn 2 px outside the record's bounding box with a 3 px corner radius, matching OS focus ring aesthetics. It uses `ctx.save()` / `ctx.restore()` and does not affect the canvas fill/stroke state.
+
+### `bridge.focusController.activeFocusNodeId`
+
+```ts
+bridge.focusController.activeFocusNodeId: string | null
+```
+
+The `nodeId` of the link currently holding keyboard focus, or `null`. Read this each frame to decide whether to call `paintFocusRing()`.
+
+## The `outline: none` requirement
+
+The canvas element must have `outline: none` in CSS:
+
+```css
+canvas { outline: none; }
+```
+
+**Why:** When `tabindex="0"` is set on the canvas (required for keyboard events), the browser renders a native focus ring as an inset border when the canvas is focused. On containers with `overflow: hidden` this inset ring changes the result of `getBoundingClientRect()`, shifting every mouse hit-test coordinate by the ring width. Even a 2 px ring causes selection rects to land in the wrong position.
+
+The shadow semantic tree's `<a>` elements draw their own accessible focus rings via `paintFocusRing()`, so removing the native canvas outline does not harm keyboard accessibility — the ring is still present, just painted on canvas rather than by the browser.
+
+## Keyboard navigation
+
+Tab key cycles through all shadow `<a>` elements in document order. Each Tab press moves focus from one shadow link to the next; the `FocusController` updates `activeFocusNodeId` and the canvas repaints a focus ring at the correct position.
+
+Pressing `Enter` or `Space` on a focused shadow link navigates to `record.href` (or calls `window.open` for `target="_blank"`).
+
+## Browser compatibility
+
+| Feature | Chrome | Firefox | Safari |
+|---|---|---|---|
+| Shadow Semantic Tree / `aria-live` | All | All | All |
+| VoiceOver (macOS / iOS) | ✓ | ✓ | ✓ |
+| NVDA (Windows) | ✓ | ✓ | N/A |
+| JAWS (Windows) | ✓ | ✓ | N/A |
+| Tab key focus cycling | 66+ | 63+ | 13.1+ |
+| `navigator.clipboard.writeText()` | 66+ | 63+ | 13.1+ |
+| `document.fonts.ready` | 35+ | 41+ | 10+ |
+
+Minimum supported browser: Chrome 66, Firefox 63, Safari 13.1.
+
+<Warning>
+  The Shadow Semantic Tree requires the canvas wrapper element to be a **positioned ancestor** (`position: relative`, `absolute`, or `fixed`). `InteractionBridge` enforces this automatically by setting `position: relative` on the wrapper if it is currently `static`. Ensure this does not conflict with your existing layout.
+</Warning>

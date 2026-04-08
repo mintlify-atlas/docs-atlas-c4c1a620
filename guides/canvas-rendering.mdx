@@ -1,0 +1,338 @@
+---
+title: "Canvas Rendering"
+---
+
+LayoutSans is a **layout engine, not a renderer**. `engine.compute()` returns a flat array of `BoxRecord` objects — each one carrying exact pixel coordinates (`x`, `y`, `width`, `height`) in absolute canvas space. Painting those records onto a `<canvas>` is entirely your responsibility, which gives you full control over every visual detail.
+
+## How it works
+
+The relationship is deliberate:
+
+1. **LayoutSans** solves where every node goes (position, size).
+2. **You** iterate the `BoxRecord[]` and call Canvas 2D APIs to paint each node.
+
+Nothing is rendered automatically. If you don't paint a record, it is invisible. This makes LayoutSans a good fit for custom themes, canvas-native UIs, PDF engines, and off-screen compositors.
+
+```ts
+import { createLayout } from 'layout-sans'
+
+const engine = createLayout(root).usePretext(pretext)
+const boxes  = engine.compute()
+// boxes is BoxRecord[] — now paint them yourself
+```
+
+---
+
+## DPR setup
+
+On high-density (Retina) displays `window.devicePixelRatio` is 2 or higher. If you size the canvas only in CSS pixels, glyphs and edges will appear blurry. Cap the DPR at 2 to avoid allocating an unnecessarily large backing store on very high-density screens.
+
+```ts
+const dpr = Math.min(window.devicePixelRatio || 1, 2)
+
+canvas.width  = containerWidth  * dpr
+canvas.height = containerHeight * dpr
+canvas.style.width  = containerWidth  + 'px'
+canvas.style.height = containerHeight + 'px'
+
+ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+```
+
+After `setTransform`, all drawing calls use CSS-pixel coordinates — you never need to multiply by `dpr` yourself.
+
+<Warning>
+Add `outline: none` to your canvas element in CSS. When the canvas has `tabindex="0"` and a parent has `overflow: hidden`, the browser's default focus ring renders as an inset border. This shifts the canvas visually and misaligns every subsequent hit-test (see [Browser Requirements](/guides/browser-compat)).
+
+```css
+canvas { outline: none; }
+```
+</Warning>
+
+---
+
+## Scroll handling
+
+LayoutSans produces **world-space** coordinates. `y = 0` is the top of the entire layout, not the top of the viewport. When the user scrolls, you translate the canvas context down by `scrollY` before painting (or add `scrollY` to every `y` coordinate manually).
+
+The simplest approach is a single `ctx.translate` at the start of each frame:
+
+```ts
+ctx.save()
+ctx.translate(0, -scrollY)
+// ... paint all records ...
+ctx.restore()
+```
+
+Alternatively, keep the context untransformed and subtract `scrollY` from every `y` value when you call drawing functions. The paint helpers (`paintSelection`, `paintSearchHighlights`, `paintFocusRing`) accept `scrollY` as a parameter and apply it internally.
+
+---
+
+## Painting node types
+
+Each `BoxRecord` has a `nodeType` field that tells you what kind of node it represents.
+
+### Boxes
+
+```ts
+function paintBox(ctx: CanvasRenderingContext2D, record: BoxRecord, scrollY: number) {
+  ctx.fillStyle = '#f0f0f0'
+  ctx.fillRect(record.x, record.y - scrollY, record.width, record.height)
+
+  // Optional border
+  ctx.strokeStyle = '#cccccc'
+  ctx.lineWidth = 1
+  ctx.strokeRect(record.x + 0.5, record.y - scrollY + 0.5, record.width - 1, record.height - 1)
+}
+```
+
+### Text and headings
+
+Text layout data is stored in `engine.textLineMap`. Retrieve it by `nodeId` and call `ctx.fillText` for each visual line:
+
+```ts
+function paintText(
+  ctx: CanvasRenderingContext2D,
+  record: BoxRecord,
+  engine: LayoutEngine,
+  scrollY: number,
+) {
+  const tld = engine.textLineMap.get(record.nodeId)
+  if (!tld) return
+
+  ctx.fillStyle = '#111111'
+  ctx.font = tld.font       // CSS font string from TextLineData
+
+  for (let i = 0; i < tld.lines.length; i++) {
+    const line = tld.lines[i]!
+    const x = tld.originX
+    const y = tld.originY + i * tld.lineHeight - scrollY
+    ctx.fillText(line.text, x, y + tld.lineHeight * 0.8) // baseline offset
+  }
+}
+```
+
+### Links
+
+Links have the same text layout as `text` nodes. In addition, draw an underline using a thin `fillRect` just below the text baseline:
+
+```ts
+function paintLink(
+  ctx: CanvasRenderingContext2D,
+  record: BoxRecord,
+  engine: LayoutEngine,
+  scrollY: number,
+) {
+  const tld = engine.textLineMap.get(record.nodeId)
+  if (!tld) return
+
+  ctx.fillStyle = '#0066cc'
+  ctx.font = tld.font
+
+  for (let i = 0; i < tld.lines.length; i++) {
+    const line = tld.lines[i]!
+    const x = tld.originX
+    const y = tld.originY + i * tld.lineHeight - scrollY
+    const baseline = y + tld.lineHeight * 0.8
+
+    ctx.fillText(line.text, x, baseline)
+
+    // Underline: 1px rect 2px below baseline
+    ctx.fillRect(x, baseline + 2, line.width, 1)
+  }
+}
+```
+
+---
+
+## Paint helpers: selection, search, and focus rings
+
+LayoutSans ships three canvas paint helpers for the interactive text layer. All three must be called **before** you draw text glyphs — they paint highlight rects that should sit beneath the text, exactly as browsers render `::selection`.
+
+<Warning>
+If you call `paintSelection`, `paintSearchHighlights`, or `paintFocusRing` **after** drawing text glyphs, the highlights will cover the glyphs, making the selected text invisible.
+</Warning>
+
+### Selection highlights
+
+```ts
+import { paintSelection } from 'layout-sans'
+
+// Build a Map for O(1) record lookup (do this once, not every frame)
+const recordMap = new Map(boxes.map(b => [b.nodeId, b]))
+
+// Inside your RAF loop, BEFORE painting text glyphs:
+const sel = engine.selection.get()
+if (sel) {
+  paintSelection(
+    ctx,
+    sel,
+    recordMap,
+    engine.textLineMap,
+    engine.getOrderedTextNodeIds(),
+    scrollY,
+    viewportH,
+    '#6c7aff55',   // optional color override
+  )
+}
+```
+
+### Search highlights
+
+```ts
+import { paintSearchHighlights } from 'layout-sans'
+
+// BEFORE painting text glyphs:
+if (bridge.search.isOpen) {
+  paintSearchHighlights(
+    ctx,
+    bridge.search.matches,
+    bridge.search.activeIndex,
+    scrollY,
+    viewportH,
+    'rgba(255, 220, 0, 0.4)',  // inactive match color
+    'rgba(255, 160, 0, 0.7)',  // active match color
+  )
+}
+```
+
+### Focus rings
+
+Called when a shadow semantic tree `<a>` element holds keyboard focus:
+
+```ts
+import { paintFocusRing } from 'layout-sans'
+
+// BEFORE painting text glyphs:
+const focusedId = bridge.focusController?.activeFocusNodeId
+if (focusedId) {
+  const record = recordMap.get(focusedId)
+  if (record) paintFocusRing(ctx, record, scrollY, '#0078d4')
+}
+```
+
+---
+
+## Complete render loop
+
+<Steps>
+  <Step title="Wait for fonts">
+    Always await `document.fonts.ready` before calling `engine.compute()`. Pretext reads real glyph metrics at compute time. If fonts are still loading, widths are measured against the system fallback and stored incorrectly in `textLineMap`.
+
+    ```ts
+    await document.fonts.ready
+    ```
+  </Step>
+
+  <Step title="Compute layout">
+    ```ts
+    const engine = createLayout(root).usePretext(pretext)
+    const boxes  = engine.compute()
+
+    const recordMap = new Map(boxes.map(b => [b.nodeId, b]))
+    ```
+  </Step>
+
+  <Step title="Build the spatial index off the critical path">
+    ```ts
+    // Don't await — let it run during idle time
+    engine.buildIndex()
+    ```
+  </Step>
+
+  <Step title="Set up the interaction bridge">
+    ```ts
+    const bridge = new InteractionBridge(canvas, engine, {
+      searchUI: true,
+      onScrollTo:     (y) => { scrollY = y; repaint() },
+      requestRepaint: repaint,
+    })
+
+    const detach = attachMouseHandlers({
+      canvas,
+      engine,
+      getScrollY: () => scrollY,
+      requestRepaint: repaint,
+    })
+    ```
+  </Step>
+
+  <Step title="Run the RAF loop">
+    ```ts
+    let scrollY = 0
+    const CW = canvas.width  / dpr
+    const CH = canvas.height / dpr
+
+    function paintFrame() {
+      // 1. Clear
+      ctx.clearRect(0, 0, CW, CH)
+
+      // 2. Paint backgrounds and box fills
+      for (const record of boxes) {
+        if (record.y + record.height < scrollY) continue
+        if (record.y > scrollY + CH) continue  // viewport culling
+
+        if (record.nodeType === 'box') {
+          ctx.fillStyle = '#f5f5f5'
+          ctx.fillRect(record.x, record.y - scrollY, record.width, record.height)
+        }
+      }
+
+      // 3. Paint helpers BEFORE text glyphs
+      const sel = engine.selection.get()
+      if (sel) {
+        paintSelection(ctx, sel, recordMap, engine.textLineMap,
+                       engine.getOrderedTextNodeIds(), scrollY, CH)
+      }
+
+      if (bridge.search.isOpen) {
+        paintSearchHighlights(ctx, bridge.search.matches, bridge.search.activeIndex,
+                              scrollY, CH)
+      }
+
+      const focusedId = bridge.focusController?.activeFocusNodeId
+      if (focusedId) {
+        const r = recordMap.get(focusedId)
+        if (r) paintFocusRing(ctx, r, scrollY)
+      }
+
+      // 4. Paint text glyphs AFTER highlight helpers
+      for (const record of boxes) {
+        if (record.y + record.height < scrollY) continue
+        if (record.y > scrollY + CH) continue
+
+        if (record.nodeType === 'text' || record.nodeType === 'heading') {
+          paintText(ctx, record, engine, scrollY)
+        } else if (record.nodeType === 'link') {
+          paintLink(ctx, record, engine, scrollY)
+        }
+      }
+
+      // 5. Sync bridge AFTER painting — never before
+      bridge.sync(scrollY)
+    }
+
+    function loop() {
+      paintFrame()
+      requestAnimationFrame(loop)
+    }
+    requestAnimationFrame(loop)
+    ```
+  </Step>
+</Steps>
+
+<Note>
+`bridge.sync(scrollY)` must be called **after** painting. Calling it before painting can trigger a layout recalculation that shifts the canvas position before `getBoundingClientRect()` is read, corrupting all subsequent hit-tests.
+</Note>
+
+---
+
+## Summary
+
+<CardGroup cols={2}>
+  <Card title="Virtualization" href="/guides/virtualization">
+    Only paint BoxRecords that fall within the current viewport — skip everything else.
+  </Card>
+  <Card title="Performance" href="/guides/performance">
+    Performance budgets, fast paths, and tips for staying under 3 ms per frame.
+  </Card>
+</CardGroup>

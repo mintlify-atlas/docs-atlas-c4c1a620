@@ -1,0 +1,453 @@
+---
+title: "SelectionState"
+description: "Singleton selection store and helper functions for sub-glyph cursor resolution, selection normalization, and text extraction."
+---
+
+`SelectionState` is the singleton selection store owned by `LayoutEngine`. It holds the current `SelectionRange` and notifies subscribers synchronously whenever the selection changes.
+
+The canvas RAF loop reads from `engine.selection` to paint highlight rectangles. The Proxy Caret reads from it to keep the OS clipboard in sync.
+
+<Note>
+  Most callers should use `engine.setSelection()`, `engine.clearSelection()`, and `engine.copySelectedText()` instead of interacting with `SelectionState` directly. The lower-level API is documented here for integrations that need fine-grained control.
+</Note>
+
+## Accessing the instance
+
+```ts
+// engine.selection is the singleton SelectionState for this engine.
+const sel = engine.selection
+
+// Read the current range:
+const range = sel.get() // SelectionRange | null
+
+// Subscribe to changes:
+const unsubscribe = sel.onChange(() => {
+  console.log('selection changed', sel.get())
+})
+
+// Unsubscribe when done:
+unsubscribe()
+```
+
+## SelectionState methods
+
+### get
+
+```ts
+get(): SelectionRange | null
+```
+
+Returns the current `SelectionRange`, or `null` if nothing is selected.
+
+<ResponseField name="returns" type="SelectionRange | null">
+  The active selection range, or `null` when the selection is empty.
+</ResponseField>
+
+---
+
+### set
+
+```ts
+set(range: SelectionRange): void
+```
+
+Replace the current selection. Notifies all `onChange` listeners synchronously.
+
+<ParamField path="range" type="SelectionRange" required>
+  The new selection range. Both `anchor` and `focus` must be valid `SelectionCursor` objects.
+</ParamField>
+
+---
+
+### clear
+
+```ts
+clear(): void
+```
+
+Clear the selection. Sets the internal range to `null` and notifies all `onChange` listeners synchronously.
+
+---
+
+### isEmpty
+
+```ts
+isEmpty(): boolean
+```
+
+Returns `true` when there is no active selection.
+
+<ResponseField name="returns" type="boolean">
+  `true` when the range is `null`.
+</ResponseField>
+
+---
+
+### onChange
+
+```ts
+onChange(fn: () => void): () => void
+```
+
+Subscribe to selection changes. The callback is invoked synchronously inside `set()` and `clear()`, before the next event tick — this ensures the Proxy Caret is updated before any browser clipboard event fires.
+
+<ParamField path="fn" type="() => void" required>
+  Callback invoked on every `set()` or `clear()` call.
+</ParamField>
+
+<ResponseField name="returns" type="() => void">
+  An unsubscribe function. Call it to remove the listener.
+</ResponseField>
+
+```ts
+const off = engine.selection.onChange(() => {
+  const range = engine.selection.get()
+  if (range) {
+    const text = getSelectedText(range, engine)
+    setToolbarVisible(true)
+    setSelectedText(text)
+  } else {
+    setToolbarVisible(false)
+  }
+})
+
+// On component unmount:
+off()
+```
+
+## Types
+
+### SelectionCursor
+
+A precise position within a text node, resolved to sub-glyph precision without any `measureText()` calls.
+
+```ts
+interface SelectionCursor {
+  nodeId:        string  // The text/heading node this cursor belongs to.
+  lineIndex:     number  // Visual line index within the node (0-based).
+  segmentIndex:  number  // Pretext segment index within the line.
+  graphemeIndex: number  // Position before this grapheme (0 = start of segment).
+  pixelX:        number  // Pre-computed canvas X of the caret, relative to the node origin.
+}
+```
+
+<ResponseField name="nodeId" type="string" required>
+  The ID of the text or heading node this cursor position belongs to.
+</ResponseField>
+
+<ResponseField name="lineIndex" type="number" required>
+  Zero-based visual line index within the node. Accounts for soft line wraps.
+</ResponseField>
+
+<ResponseField name="segmentIndex" type="number" required>
+  Index into the Pretext segment array for the node's prepared text.
+</ResponseField>
+
+<ResponseField name="graphemeIndex" type="number" required>
+  Cursor position within the segment. `0` means before the first grapheme of the segment; `n` means after the `n`th grapheme. This mirrors the Pretext `LayoutCursor` convention.
+</ResponseField>
+
+<ResponseField name="pixelX" type="number" required>
+  Pre-computed caret X position in pixels, relative to the node's origin. Used by `paintSelection()` to draw the caret line without any further measurement.
+</ResponseField>
+
+---
+
+### SelectionRange
+
+A selection defined by two cursors. Either cursor may be the document-earlier position (`anchor` is where the drag started; `focus` is the current drag end). Use `normalizeSelection()` to get a canonical start/end pair.
+
+```ts
+interface SelectionRange {
+  anchor: SelectionCursor
+  focus:  SelectionCursor
+}
+```
+
+<ResponseField name="anchor" type="SelectionCursor" required>
+  The cursor where the selection started (mousedown position).
+</ResponseField>
+
+<ResponseField name="focus" type="SelectionCursor" required>
+  The cursor where the selection currently ends (mousemove/mouseup position).
+</ResponseField>
+
+## Helper functions
+
+These functions are exported from `layout-sans` and used by the engine internals. Import them directly for custom selection UI or clipboard integrations.
+
+### resolvePixelToCursor
+
+```ts
+resolvePixelToCursor(
+  nodeId: string,
+  localX: number,
+  localY: number,
+  tld: TextLineData,
+): SelectionCursor
+```
+
+Converts a canvas pixel coordinate (relative to the node's origin) to a `SelectionCursor`. Uses pre-computed `breakablePrefixWidths` from Pretext — zero `measureText()` calls. Safe to call on every `mousemove` event.
+
+<ParamField path="nodeId" type="string" required>
+  The node ID returned by `SpatialIndex.queryPoint()` for the hit.
+</ParamField>
+
+<ParamField path="localX" type="number" required>
+  Hit X relative to the node's origin: `canvasHitX − record.x` (or `canvasHitX − tld.originX`).
+</ParamField>
+
+<ParamField path="localY" type="number" required>
+  Hit Y relative to the node's origin: `canvasHitY − record.y`.
+</ParamField>
+
+<ParamField path="tld" type="TextLineData" required>
+  The `TextLineData` for the hit node. Retrieve with `engine.getTextLineData(nodeId)`.
+</ParamField>
+
+<ResponseField name="returns" type="SelectionCursor">
+  A cursor with O(log k) grapheme resolution, where k is the number of graphemes in the hit segment (typically ≤ 15, so ~4 binary-search comparisons).
+</ResponseField>
+
+---
+
+### normalizeSelection
+
+```ts
+normalizeSelection(
+  range: SelectionRange,
+  orderedIds: readonly string[],
+): [start: SelectionCursor, end: SelectionCursor, reversed: boolean]
+```
+
+Normalizes a `SelectionRange` so that `start` is always document-earlier than `end`.
+
+<ParamField path="range" type="SelectionRange" required>
+  The range to normalize. `anchor` and `focus` may be in any order.
+</ParamField>
+
+<ParamField path="orderedIds" type="readonly string[]" required>
+  Node IDs in depth-first document order. Use `engine.getOrderedTextNodeIds()`.
+</ParamField>
+
+<ResponseField name="returns" type="[SelectionCursor, SelectionCursor, boolean]">
+  A tuple of `[start, end, reversed]`. `reversed` is `true` when `focus` came before `anchor` in document order.
+</ResponseField>
+
+---
+
+### getSelectedText
+
+```ts
+getSelectedText(range: SelectionRange, engine: TextLayoutSource): string
+```
+
+Extracts the plain-text string covered by a `SelectionRange`. Walks the in-memory `TextLineData` map — no DOM reads, no `measureText()` calls.
+
+<Warning>
+  This function is O(selected characters). Call it once on `mouseup` or `Ctrl+C`, not on every `mousemove` frame.
+</Warning>
+
+<ParamField path="range" type="SelectionRange" required>
+  The selection range to extract. Use `engine.selection.get()` to get the current range.
+</ParamField>
+
+<ParamField path="engine" type="TextLayoutSource" required>
+  A `LayoutEngine` instance (or any object satisfying `TextLayoutSource`). Provides `textLineMap` and `getOrderedTextNodeIds()`.
+</ParamField>
+
+<ResponseField name="returns" type="string">
+  The selected plain text. Visual line breaks are represented as `\n`. Returns `''` for an empty or invalid range.
+</ResponseField>
+
+---
+
+### charOffsetToCursor
+
+```ts
+charOffsetToCursor(
+  prepared: PreparedTextWithSegments,
+  charOffset: number,
+  tld: TextLineData,
+): SelectionCursor
+```
+
+Converts a grapheme-counted character offset into a `SelectionCursor`. Used by `engine.setSelection()` and the mobile Proxy Caret sync path.
+
+<ParamField path="prepared" type="PreparedTextWithSegments" required>
+  The prepared text segments from `tld.prepared`.
+</ParamField>
+
+<ParamField path="charOffset" type="number" required>
+  Zero-based grapheme offset into the node's text content. Matches Pretext's grapheme counting model.
+</ParamField>
+
+<ParamField path="tld" type="TextLineData" required>
+  The `TextLineData` for the node.
+</ParamField>
+
+<ResponseField name="returns" type="SelectionCursor">
+  The cursor at that grapheme offset. If `charOffset` exceeds the text length, the cursor is clamped to the end of the last line.
+</ResponseField>
+
+---
+
+### segmentIndexToCursor
+
+```ts
+segmentIndexToCursor(
+  tld: TextLineData,
+  lineIndex: number,
+  segmentIndex: number,
+  graphemeIndex: number,
+  prepared?: PreparedTextWithSegments,
+): SelectionCursor
+```
+
+Converts a `(lineIndex, segmentIndex, graphemeIndex)` triple into a `SelectionCursor` with a pre-computed `pixelX`. Used by `charOffsetToCursor` and word-boundary expansion.
+
+<ParamField path="tld" type="TextLineData" required>
+  The `TextLineData` for the node.
+</ParamField>
+
+<ParamField path="lineIndex" type="number" required>Zero-based visual line index.</ParamField>
+
+<ParamField path="segmentIndex" type="number" required>Pretext segment index.</ParamField>
+
+<ParamField path="graphemeIndex" type="number" required>Position within the segment.</ParamField>
+
+<ParamField path="prepared" type="PreparedTextWithSegments">
+  Optional override for `tld.prepared`. Defaults to `tld.prepared` when omitted.
+</ParamField>
+
+<ResponseField name="returns" type="SelectionCursor">
+  A cursor with `pixelX` computed by walking segment widths — zero `measureText()` calls.
+</ResponseField>
+
+---
+
+### segmentWidthOnLine
+
+```ts
+segmentWidthOnLine(
+  prepared: PreparedTextWithSegments,
+  si: number,
+  startGi: number,
+  endGi: number,
+): number
+```
+
+Returns the pixel width contributed by segment `si` on a line, accounting for partial segments at line boundaries.
+
+<ParamField path="prepared" type="PreparedTextWithSegments" required>
+  The prepared text data for the node.
+</ParamField>
+
+<ParamField path="si" type="number" required>Segment index.</ParamField>
+
+<ParamField path="startGi" type="number" required>
+  Inclusive grapheme start index. Non-zero when a long word is broken mid-segment onto this line.
+</ParamField>
+
+<ParamField path="endGi" type="number" required>
+  Exclusive grapheme end index. `0` means the full remaining segment.
+</ParamField>
+
+<ResponseField name="returns" type="number">
+  Width in pixels. Falls back to `prepared.widths[si]` for non-breakable segments.
+</ResponseField>
+
+---
+
+### cursorToCharOffset
+
+```ts
+cursorToCharOffset(cursor: SelectionCursor, tld: TextLineData): number
+```
+
+The inverse of `charOffsetToCursor`. Converts a `SelectionCursor` to a linear character offset within its node. Used by the mobile Proxy Caret to compute `setSelectionRange` arguments. Exported from `bridge.ts`.
+
+<ParamField path="cursor" type="SelectionCursor" required>
+  The cursor to convert.
+</ParamField>
+
+<ParamField path="tld" type="TextLineData" required>
+  The `TextLineData` for the cursor's node.
+</ParamField>
+
+<ResponseField name="returns" type="number">
+  Zero-based character offset. O(lines × segments) ≈ O(30) for typical paragraphs.
+</ResponseField>
+
+---
+
+### expandToWordBoundaries
+
+```ts
+expandToWordBoundaries(
+  cursor: SelectionCursor,
+  tld: TextLineData,
+): { anchor: SelectionCursor; focus: SelectionCursor }
+```
+
+Expands a `SelectionCursor` to the word surrounding it. Word boundaries are defined by Pretext segment kinds: `'space'`, `'zero-width-break'`, `'hard-break'`, `'preserved-space'`, and `'tab'`. Exported from `bridge.ts`.
+
+This is segment-level expansion and does not split a segment mid-grapheme, which matches browser double-click semantics for CJK and hyphenated runs.
+
+<ParamField path="cursor" type="SelectionCursor" required>
+  The cursor to expand.
+</ParamField>
+
+<ParamField path="tld" type="TextLineData" required>
+  The `TextLineData` for the cursor's node.
+</ParamField>
+
+<ResponseField name="returns" type="{ anchor: SelectionCursor; focus: SelectionCursor }">
+  Anchor and focus cursors spanning the word that contains the input cursor.
+</ResponseField>
+
+## Examples
+
+<CodeGroup>
+
+```ts subscribing to selection changes
+import { getSelectedText } from 'layout-sans'
+
+const sel = engine.selection
+
+const unsubscribe = sel.onChange(() => {
+  const range = sel.get()
+  if (range) {
+    const text = getSelectedText(range, engine)
+    console.log('selected:', text)
+  }
+})
+
+// Cleanup:
+unsubscribe()
+```
+
+```ts programmatic selection
+// Select text by character offset across two nodes.
+// engine.setSelection wraps charOffsetToCursor internally.
+engine.setSelection('heading-1', 0, 'heading-1', 12)
+
+// Or clear the selection:
+engine.clearSelection()
+```
+
+```ts extracting selected text on copy
+import { getSelectedText } from 'layout-sans'
+
+document.addEventListener('keydown', (e) => {
+  const isMac = /Mac/.test(navigator.platform)
+  if ((isMac ? e.metaKey : e.ctrlKey) && e.key === 'c') {
+    const range = engine.selection.get()
+    if (!range) return
+    const text = getSelectedText(range, engine)
+    navigator.clipboard.writeText(text)
+  }
+}, { capture: true })
+```
+
+</CodeGroup>

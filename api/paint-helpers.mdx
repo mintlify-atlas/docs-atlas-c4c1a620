@@ -1,0 +1,348 @@
+---
+title: "Paint Helpers"
+---
+
+LayoutSans ships four Canvas 2D painting functions for the selection, search, and focus interaction layer. All four must be called **after** painting the background and box fills, and **before** painting text glyphs, so that highlights sit beneath glyphs exactly as a browser renders `::selection`.
+
+```ts
+import {
+  paintSelection,
+  paintSearchHighlights,
+  paintFocusRing,
+  charRangeToRect,
+} from 'layout-sans'
+```
+
+<Warning>
+  Calling any of these functions **after** text glyphs causes highlights to overdraw the text, making it invisible inside the selection rectangle. The order is always: background → box fills → **highlights** → text glyphs → focus ring.
+</Warning>
+
+---
+
+## `paintSelection()`
+
+Paints filled rectangles for the current text selection. Handles multi-node selections (e.g., dragging across multiple paragraphs), line-wrapping, and viewport culling.
+
+```ts
+function paintSelection(
+  ctx: CanvasRenderingContext2D,
+  sel: SelectionRange,
+  recordMap: ReadonlyMap<string, BoxRecord>,
+  textLineMap: ReadonlyMap<string, TextLineData>,
+  orderedTextNodeIds: readonly string[],
+  scrollY: number,
+  viewportH: number,
+  selectionColor?: string
+): void
+```
+
+<ParamField path="ctx" type="CanvasRenderingContext2D" required>
+  The canvas 2D rendering context. The function sets `ctx.fillStyle` before drawing; no `save()`/`restore()` is needed around the call.
+</ParamField>
+
+<ParamField path="sel" type="SelectionRange" required>
+  The current selection range, obtained from `engine.selection.get()`. If `engine.selection.get()` returns `null` (no selection), skip the call entirely.
+</ParamField>
+
+<ParamField path="recordMap" type="ReadonlyMap<string, BoxRecord>" required>
+  Map from `nodeId` to `BoxRecord`. Build once after `engine.compute()` with `new Map(engine.getAllRecords().map(r => [r.nodeId, r]))` and rebuild after `bridge.rebuild()`.
+</ParamField>
+
+<ParamField path="textLineMap" type="ReadonlyMap<string, TextLineData>" required>
+  Map from `nodeId` to `TextLineData`. Pass `engine.textLineMap` directly.
+</ParamField>
+
+<ParamField path="orderedTextNodeIds" type="readonly string[]" required>
+  All text and heading node IDs in document order. Pass `engine.getOrderedTextNodeIds()`. This array is used to determine which nodes fall between the selection's anchor and focus, and to normalize the direction of the selection.
+</ParamField>
+
+<ParamField path="scrollY" type="number" required>
+  Current vertical scroll offset in world-space pixels. Applied when converting world-space line `y` coordinates to viewport-space canvas coordinates.
+</ParamField>
+
+<ParamField path="viewportH" type="number" required>
+  Canvas viewport height in CSS pixels (typically `canvas.clientHeight`). Used to cull lines that are entirely off-screen above or below the viewport.
+</ParamField>
+
+<ParamField path="selectionColor" type="string">
+  CSS color string for the selection highlight fill.
+
+  **Default:** `'rgba(0, 120, 215, 0.35)'` (light mode) or `'rgba(100, 155, 255, 0.38)'` (dark mode, detected at module load).
+</ParamField>
+
+### Example
+
+```ts
+const sel = engine.selection.get()
+if (sel) {
+  paintSelection(
+    ctx,
+    sel,
+    recordMap,            // Map built from engine.getAllRecords()
+    engine.textLineMap,
+    engine.getOrderedTextNodeIds(),
+    scrollY,
+    canvas.clientHeight,
+    'rgba(108, 122, 255, 0.33)',  // optional custom color
+  )
+}
+```
+
+---
+
+## `paintSearchHighlights()`
+
+Paints filled rectangles for all visible search match highlights. The active match (at `activeIndex`) uses `activeColor`; all other matches use `inactiveColor`. Both colors include alpha so underlying text glyphs remain readable.
+
+```ts
+function paintSearchHighlights(
+  ctx: CanvasRenderingContext2D,
+  matches: SearchMatchRect[],
+  activeIndex: number,
+  scrollY: number,
+  viewportH: number,
+  inactiveColor?: string,
+  activeColor?: string
+): void
+```
+
+<ParamField path="ctx" type="CanvasRenderingContext2D" required>
+  The canvas 2D rendering context.
+</ParamField>
+
+<ParamField path="matches" type="SearchMatchRect[]" required>
+  Array of resolved pixel-space match rectangles. Pass `bridge.search.matches` directly. Each entry has the shape `{ nodeId, charStart, charEnd, rect: { x, y, width, height } }`, where `rect` is in world space (scroll not yet applied).
+</ParamField>
+
+<ParamField path="activeIndex" type="number" required>
+  Zero-based index of the currently focused match. Pass `bridge.search.activeIndex`. The match at this index is drawn with `activeColor`; all others use `inactiveColor`.
+</ParamField>
+
+<ParamField path="scrollY" type="number" required>
+  Current vertical scroll offset. Applied to convert world-space `rect.y` to viewport-space canvas Y.
+</ParamField>
+
+<ParamField path="viewportH" type="number" required>
+  Canvas viewport height in CSS pixels for off-screen culling.
+</ParamField>
+
+<ParamField path="inactiveColor" type="string">
+  Fill color for non-active matches.
+
+  **Default:** `'rgba(255, 220, 0, 0.45)'`
+</ParamField>
+
+<ParamField path="activeColor" type="string">
+  Fill color for the active (current) match.
+
+  **Default:** `'rgba(255, 165, 0, 0.75)'`
+</ParamField>
+
+### Example
+
+```ts
+if (bridge.search.isOpen) {
+  paintSearchHighlights(
+    ctx,
+    bridge.search.matches,
+    bridge.search.activeIndex,
+    scrollY,
+    canvas.clientHeight,
+    'rgba(255, 220, 0, 0.40)',  // inactive
+    'rgba(255, 160, 0, 0.70)',  // active
+  )
+}
+```
+
+---
+
+## `paintFocusRing()`
+
+Paints a 2 px rounded focus ring around a focused link node's bounding box. The ring is offset 2 px outward from the record's edges and has 3 px corner radii to match OS focus ring aesthetics.
+
+This function is called by the RAF loop when `bridge.focusController.activeFocusNodeId` is non-null, after all other canvas painting is done, so the ring appears on top of everything.
+
+```ts
+function paintFocusRing(
+  ctx: CanvasRenderingContext2D,
+  record: BoxRecord,
+  scrollY: number,
+  accentColor?: string
+): void
+```
+
+<ParamField path="ctx" type="CanvasRenderingContext2D" required>
+  The canvas 2D rendering context. The function calls `ctx.save()` / `ctx.restore()` internally, so it does not pollute the calling context's state.
+</ParamField>
+
+<ParamField path="record" type="BoxRecord" required>
+  The `BoxRecord` for the focused link node. Obtain via `recordMap.get(bridge.focusController.activeFocusNodeId)`.
+</ParamField>
+
+<ParamField path="scrollY" type="number" required>
+  Current vertical scroll offset in world-space pixels.
+</ParamField>
+
+<ParamField path="accentColor" type="string">
+  Stroke color for the focus ring.
+
+  **Default:** `'#0078d4'` (Windows system blue)
+</ParamField>
+
+### Example
+
+```ts
+const focusNodeId = bridge.focusController.activeFocusNodeId
+if (focusNodeId) {
+  const record = recordMap.get(focusNodeId)
+  if (record) {
+    paintFocusRing(ctx, record, scrollY, '#0078d4')
+  }
+}
+
+// Or use the FocusController convenience method:
+bridge.focusController.paintActive(ctx, scrollY)
+```
+
+---
+
+## `charRangeToRect()`
+
+Converts a character offset range within a text node to a pixel rectangle in world space. Used internally by the search engine to turn `String.indexOf()` match positions into screen coordinates.
+
+Zero `measureText()` calls — all geometry comes from pre-computed `TextLineData` prefix width arrays.
+
+```ts
+function charRangeToRect(
+  nodeId: string,
+  charStart: number,
+  charEnd: number,
+  tld: TextLineData,
+  record: BoxRecord,
+): { x: number; y: number; width: number; height: number } | null
+```
+
+<ParamField path="nodeId" type="string" required>
+  The text node's ID.
+</ParamField>
+
+<ParamField path="charStart" type="number" required>
+  Grapheme-counted start offset (inclusive). Matches offsets produced by `String.indexOf()` for ASCII text; for multi-byte Unicode, use grapheme-aware counting consistent with how Pretext segments the text.
+</ParamField>
+
+<ParamField path="charEnd" type="number" required>
+  Grapheme-counted end offset (exclusive).
+</ParamField>
+
+<ParamField path="tld" type="TextLineData" required>
+  `TextLineData` for the node, from `engine.textLineMap.get(nodeId)`.
+</ParamField>
+
+<ParamField path="record" type="BoxRecord" required>
+  `BoxRecord` for the node, from `engine.getAllRecords()`.
+</ParamField>
+
+<ResponseField name="rect" type="{ x: number; y: number; width: number; height: number } | null">
+  Pixel rectangle in world space (scroll offset not applied), with `height` equal to `tld.lineHeight`. Returns `null` if `charStart` or `charEnd` are out of range. For matches that span multiple visual lines, the returned rectangle covers only the first line; call `charRangeToRect` once per line for a full multi-line highlight.
+</ResponseField>
+
+---
+
+## Complete RAF loop example
+
+The following example shows all three paint helpers in the correct order, inside a RAF loop that also calls `bridge.sync()` last.
+
+```ts
+import {
+  createLayout,
+  InteractionBridge,
+  attachMouseHandlers,
+  paintSelection,
+  paintSearchHighlights,
+  paintFocusRing,
+} from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+await document.fonts.ready
+
+const canvas = document.querySelector<HTMLCanvasElement>('canvas')!
+const ctx    = canvas.getContext('2d')!
+const dpr    = Math.min(window.devicePixelRatio || 1, 2)
+
+canvas.width  = canvas.clientWidth  * dpr
+canvas.height = canvas.clientHeight * dpr
+ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+
+const engine = createLayout(root).usePretext(pretext)
+engine.compute()
+await engine.buildIndex()
+
+// Build once; rebuild after bridge.rebuild()
+let recordMap = new Map(engine.getAllRecords().map(r => [r.nodeId, r]))
+
+let scrollY = 0
+const CH = canvas.clientHeight
+
+const bridge = new InteractionBridge(canvas, engine, {
+  onScrollTo:     (y) => { scrollY = y; requestAnimationFrame(loop) },
+  requestRepaint: () => requestAnimationFrame(loop),
+})
+
+attachMouseHandlers({
+  canvas, engine,
+  getScrollY:     () => scrollY,
+  requestRepaint: () => requestAnimationFrame(loop),
+})
+
+function loop() {
+  const W = canvas.clientWidth
+
+  // ── 1. Background ───────────────────────────────────────────────────────
+  ctx.clearRect(0, 0, W, CH)
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, W, CH)
+
+  // ── 2. Box fills (your content painting) ───────────────────────────────
+  paintContentBoxes(ctx, engine.getAllRecords(), scrollY)
+
+  // ── 3. Selection highlight (BEFORE text glyphs) ─────────────────────────
+  const sel = engine.selection.get()
+  if (sel) {
+    paintSelection(
+      ctx, sel, recordMap,
+      engine.textLineMap,
+      engine.getOrderedTextNodeIds(),
+      scrollY, CH,
+    )
+  }
+
+  // ── 4. Search highlights (BEFORE text glyphs) ───────────────────────────
+  if (bridge.search.isOpen) {
+    paintSearchHighlights(
+      ctx,
+      bridge.search.matches,
+      bridge.search.activeIndex,
+      scrollY, CH,
+    )
+  }
+
+  // ── 5. Text glyphs ──────────────────────────────────────────────────────
+  paintTextGlyphs(ctx, engine.getAllRecords(), engine.textLineMap, scrollY)
+
+  // ── 6. Focus ring (AFTER text glyphs, on top of everything) ─────────────
+  const focusId = bridge.focusController.activeFocusNodeId
+  if (focusId) {
+    const record = recordMap.get(focusId)
+    if (record) paintFocusRing(ctx, record, scrollY)
+  }
+
+  // ── 7. Sync bridge (ALWAYS last, after all painting) ────────────────────
+  bridge.sync(scrollY)
+}
+
+requestAnimationFrame(loop)
+```
+
+<Tip>
+  `paintFocusRing` calls `ctx.save()` and `ctx.restore()` internally, so you do not need to wrap it. `paintSelection` and `paintSearchHighlights` do not — they set `ctx.fillStyle` directly. If you set `ctx.fillStyle` for your own drawing between calls, that is fine; each paint helper sets its own style before drawing.
+</Tip>

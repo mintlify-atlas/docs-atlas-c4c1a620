@@ -1,0 +1,130 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "LayoutSans",
+  "projectDescription": "A pure TypeScript 2D flex/grid layout engine that computes exact pixel positions for any node tree — zero DOM, zero WASM — with full interactive text support including selection, clipboard, Ctrl+F search, hyperlinks, and screen-reader accessibility.",
+  "theme": "luma",
+  "primaryColor": "#6c7aff",
+  "lightColor": null,
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Node Types",
+            "pages": [
+              "nodes/flex",
+              "nodes/grid",
+              "nodes/text-heading",
+              "nodes/box-absolute-magazine",
+              "nodes/link"
+            ]
+          },
+          {
+            "group": "Interactive Text",
+            "pages": [
+              "interactive/overview",
+              "interactive/selection",
+              "interactive/search",
+              "interactive/accessibility"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/canvas-rendering",
+              "guides/virtualization",
+              "guides/performance",
+              "guides/browser-compat"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Core",
+            "pages": [
+              "api/create-layout",
+              "api/layout-engine",
+              "api/box-record"
+            ]
+          },
+          {
+            "group": "Interaction",
+            "pages": [
+              "api/interaction-bridge",
+              "api/attach-mouse-handlers",
+              "api/paint-helpers"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "api/spatial-index",
+              "api/selection-state",
+              "api/layout-search"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Pure TypeScript flex/grid layout engine — no DOM, no WASM",
+    "Exact pixel positions for every node in the tree via compute()",
+    "Full interactive text stack: selection, clipboard copy, Ctrl+F search, hyperlinks",
+    "O(log n) spatial hit-testing via packed R-Tree index",
+    "Virtualized shadow semantic tree for screen reader accessibility",
+    "Sub-glyph cursor resolution with zero measureText() calls in hot path",
+    "Works everywhere: Node, Bun, Deno, Cloudflare Workers, browser",
+    "~17 kB gzipped — 18× smaller than Yoga WASM",
+    "Mobile long-press with native teardrop selection handles",
+    "O(viewport) DOM node count regardless of total item count"
+  ],
+  "publicApiSurface": [
+    "createLayout(root, options?): LayoutEngine",
+    "LayoutEngine.compute(): BoxRecord[]",
+    "LayoutEngine.buildIndex(): Promise<void>",
+    "LayoutEngine.usePretext(mod): this",
+    "LayoutEngine.queryPoint(x, y, maxResults?): Promise<string[]>",
+    "LayoutEngine.setSelection(startId, startChar, endId, endChar): void",
+    "LayoutEngine.clearSelection(): void",
+    "LayoutEngine.copySelectedText(): Promise<boolean>",
+    "LayoutEngine.extractText(): string",
+    "LayoutEngine.getAllRecords(): BoxRecord[]",
+    "LayoutEngine.getOrderedTextNodeIds(): readonly string[]",
+    "LayoutEngine.getTextLineData(nodeId): TextLineData | null",
+    "LayoutEngine.selection: SelectionState",
+    "LayoutEngine.textLineMap: Map<string, TextLineData>",
+    "InteractionBridge(canvas, engine, options?)",
+    "InteractionBridge.sync(scrollY): void",
+    "InteractionBridge.rebuild(): void",
+    "InteractionBridge.destroy(): void",
+    "InteractionBridge.search: LayoutSearch",
+    "attachMouseHandlers(opts): detach()",
+    "paintSelection(ctx, sel, recordMap, textLineMap, orderedIds, scrollY, viewportH, color)",
+    "paintSearchHighlights(ctx, matches, activeIndex, scrollY, viewportH, inactiveColor, activeColor)",
+    "paintFocusRing(ctx, record, scrollY, color)",
+    "SpatialIndex",
+    "SelectionState",
+    "LayoutSearch",
+    "ShadowSemanticTree",
+    "FocusController",
+    "cursorToCharOffset(cursor, tld): number",
+    "expandToWordBoundaries(cursor, tld): { anchor, focus }",
+    "charRangeToRect()",
+    "Node types: FlexNode, BoxNode, TextNode, HeadingNode, LinkNode, GridNode, AbsoluteNode, MagazineNode",
+    "Types: BoxRecord, TextLineData, SelectionCursor, SelectionRange, LayoutOptions, InteractionOptions, SearchOptions"
+  ]
+}

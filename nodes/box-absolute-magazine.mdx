@@ -1,0 +1,391 @@
+---
+title: 'Box, absolute & magazine'
+description: 'Plain spacer boxes, absolutely positioned overlays, and newspaper-style multi-column text flow.'
+---
+
+This page documents three specialised node types: `BoxNode` for plain rectangular placeholders, `AbsoluteNode` for positioned overlays, and `MagazineNode` for multi-column text flow.
+
+---
+
+## BoxNode
+
+A `BoxNode` is the simplest node type: a plain rectangle with no children and no text. Its size comes entirely from `width`/`height` or from flex-grow when used as a flex child. Use it as a spacer, a coloured background shape, an image placeholder, or any element whose content is drawn by your own canvas code rather than by the layout engine.
+
+### Interface
+
+```ts
+interface BoxNode extends BaseNode {
+  type: 'box'
+  // BaseNode (all optional)
+  id?: string
+  width?: number
+  height?: number
+  minWidth?: number
+  maxWidth?: number
+  minHeight?: number
+  maxHeight?: number
+  padding?: number
+  paddingTop?: number
+  paddingRight?: number
+  paddingBottom?: number
+  paddingLeft?: number
+  margin?: number
+  marginTop?: number
+  marginRight?: number
+  marginBottom?: number
+  marginLeft?: number
+  flex?: number
+  flexShrink?: number
+  flexBasis?: number
+}
+```
+
+### Properties
+
+<ParamField path="type" type='"box"' required>
+  Node discriminator. Must be `'box'`.
+</ParamField>
+
+<ParamField path="width" type="number">
+  Width in pixels. Required unless `flex` is set or the box will be sized by an ancestor grid.
+</ParamField>
+
+<ParamField path="height" type="number">
+  Height in pixels. Required unless sized by an ancestor.
+</ParamField>
+
+<ParamField path="flex" type="number">
+  Flex-grow factor. The box grows to fill its share of remaining space in a parent `FlexNode`.
+</ParamField>
+
+<ParamField path="flexShrink" type="number" default="1">
+  Flex-shrink weight when the parent container overflows.
+</ParamField>
+
+<ParamField path="flexBasis" type="number">
+  Initial main-axis size before grow/shrink is applied.
+</ParamField>
+
+<ParamField path="padding" type="number">Uniform inner padding in pixels.</ParamField>
+<ParamField path="paddingTop" type="number">Top padding in pixels.</ParamField>
+<ParamField path="paddingRight" type="number">Right padding in pixels.</ParamField>
+<ParamField path="paddingBottom" type="number">Bottom padding in pixels.</ParamField>
+<ParamField path="paddingLeft" type="number">Left padding in pixels.</ParamField>
+
+<ParamField path="margin" type="number">Uniform outer margin in pixels.</ParamField>
+<ParamField path="marginTop" type="number">Top margin in pixels.</ParamField>
+<ParamField path="marginRight" type="number">Right margin in pixels.</ParamField>
+<ParamField path="marginBottom" type="number">Bottom margin in pixels.</ParamField>
+<ParamField path="marginLeft" type="number">Left margin in pixels.</ParamField>
+
+### Example
+
+```ts
+import { createLayout } from 'layout-sans'
+
+const boxes = createLayout({
+  type: 'flex',
+  direction: 'row',
+  width: 800,
+  height: 64,
+  gap: 12,
+  alignItems: 'center',
+  children: [
+    // Logo placeholder — fixed size, drawn manually on the canvas
+    { type: 'box', width: 32, height: 32, id: 'logo' },
+    // Flexible spacer that pushes the next item to the far right
+    { type: 'box', flex: 1 },
+    // Avatar placeholder
+    { type: 'box', width: 40, height: 40, id: 'avatar' },
+  ],
+}).compute()
+
+// In your paint loop, look up boxes by id to draw images or colours:
+// const logo = boxes.find(b => b.nodeId === 'logo')
+// ctx.drawImage(logoImg, logo.x, logo.y, logo.width, logo.height)
+```
+
+---
+
+## AbsoluteNode
+
+An `AbsoluteNode` positions itself at exact coordinates relative to its nearest non-static ancestor and lifts its children out of the normal flow. It mirrors the CSS `position: absolute` model.
+
+Width and height can be derived from TRBL pairs: setting both `left` and `right` computes `width = containerWidth - left - right`, and setting both `top` and `bottom` computes `height = containerHeight - top - bottom`. An explicit `width` or `height` property takes precedence over the TRBL-derived size.
+
+### Interface
+
+```ts
+interface AbsoluteNode extends BaseNode {
+  type: 'absolute'
+  top?: number
+  right?: number
+  bottom?: number
+  left?: number
+  children?: Node[]
+  // BaseNode (all optional)
+  id?: string
+  width?: number
+  height?: number
+  padding?: number
+  paddingTop?: number
+  paddingRight?: number
+  paddingBottom?: number
+  paddingLeft?: number
+  margin?: number
+  marginTop?: number
+  marginRight?: number
+  marginBottom?: number
+  marginLeft?: number
+  flex?: number
+  flexShrink?: number
+  flexBasis?: number
+}
+```
+
+### Properties
+
+<ParamField path="type" type='"absolute"' required>
+  Node discriminator. Must be `'absolute'`.
+</ParamField>
+
+<ParamField path="top" type="number">
+  Distance in pixels from the top edge of the containing box. Positions the node's top edge at `containerY + top`.
+</ParamField>
+
+<ParamField path="right" type="number">
+  Distance in pixels from the right edge of the containing box. Positions the node's right edge at `containerX + containerWidth - right`. When combined with `left`, the engine derives `width = containerWidth - left - right`.
+</ParamField>
+
+<ParamField path="bottom" type="number">
+  Distance in pixels from the bottom edge of the containing box. When combined with `top`, the engine derives `height = containerHeight - top - bottom`.
+</ParamField>
+
+<ParamField path="left" type="number">
+  Distance in pixels from the left edge of the containing box. Positions the node's left edge at `containerX + left`.
+</ParamField>
+
+<ParamField path="width" type="number">
+  Explicit width in pixels. Takes precedence over `left + right` stretching.
+</ParamField>
+
+<ParamField path="height" type="number">
+  Explicit height in pixels. Takes precedence over `top + bottom` stretching.
+</ParamField>
+
+<ParamField path="children" type="Node[]">
+  Child nodes laid out inside the absolute container's bounding box. Children participate in normal flex/grid flow within this container's inner dimensions.
+</ParamField>
+
+<ParamField path="padding" type="number">Uniform inner padding in pixels.</ParamField>
+<ParamField path="paddingTop" type="number">Top padding in pixels.</ParamField>
+<ParamField path="paddingRight" type="number">Right padding in pixels.</ParamField>
+<ParamField path="paddingBottom" type="number">Bottom padding in pixels.</ParamField>
+<ParamField path="paddingLeft" type="number">Left padding in pixels.</ParamField>
+
+### Example
+
+<CodeGroup>
+
+```ts Badge overlay
+import { createLayout } from 'layout-sans'
+
+const boxes = createLayout({
+  type: 'flex',
+  direction: 'row',
+  width: 800,
+  height: 400,
+  children: [
+    {
+      type: 'flex',
+      direction: 'column',
+      flex: 1,
+      children: [
+        // Thumbnail with an absolute badge pinned to top-right corner
+        {
+          type: 'box',
+          width: 200,
+          height: 150,
+          id: 'thumbnail',
+        },
+        {
+          type: 'absolute',
+          top: 8,
+          right: 8,
+          width: 48,
+          height: 20,
+          id: 'badge',
+        },
+      ],
+    },
+  ],
+}).compute()
+```
+
+```ts Full-cover overlay
+import { createLayout } from 'layout-sans'
+
+// Stretch to fill the entire container using left+right+top+bottom.
+const boxes = createLayout({
+  type: 'flex',
+  direction: 'column',
+  width: 640,
+  height: 360,
+  children: [
+    { type: 'box', width: 640, height: 360, id: 'video' },
+    {
+      type: 'absolute',
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,   // width = 640 - 0 - 0; height = 360 - 0 - 0
+      id: 'overlay',
+      children: [
+        {
+          type: 'absolute',
+          bottom: 16,
+          left: 16,
+          width: 200,
+          height: 32,
+          id: 'caption',
+        },
+      ],
+    },
+  ],
+}).compute()
+```
+
+</CodeGroup>
+
+---
+
+## MagazineNode
+
+A `MagazineNode` flows text content across multiple equal-width columns in the style of a newspaper or magazine. Text fills the first column from top to bottom, then overflows into the second column, and so on until all columns are used.
+
+The engine measures the total height needed to render all text at the column width, then greedily distributes lines across columns. When `height` is provided it uses that as the target column height; when omitted it balances the content across columns by dividing total content height by `columnCount`.
+
+### Interface
+
+```ts
+interface MagazineNode extends BaseNode {
+  type: 'magazine'
+  columnCount: number
+  columnGap?: number
+  children?: TextNode[]
+  content?: string
+  font?: string
+  lineHeight?: number
+  // BaseNode (width required; height optional)
+  width?: number
+  height?: number
+  padding?: number
+  paddingTop?: number
+  paddingRight?: number
+  paddingBottom?: number
+  paddingLeft?: number
+}
+```
+
+### Properties
+
+<ParamField path="type" type='"magazine"' required>
+  Node discriminator. Must be `'magazine'`.
+</ParamField>
+
+<ParamField path="columnCount" type="number" required>
+  Number of columns to flow text across. The inner width is divided evenly with `columnGap` subtracted between columns: `columnWidth = (innerWidth - columnGap * (columnCount - 1)) / columnCount`.
+</ParamField>
+
+<ParamField path="columnGap" type="number" default="16">
+  Gap in pixels between columns.
+</ParamField>
+
+<ParamField path="content" type="string">
+  Convenience shorthand for a single block of text. When provided and `children` is empty, the engine creates one implicit `TextNode` with `font` and `lineHeight` applied. If both `content` and `children` are provided, `children` takes precedence.
+</ParamField>
+
+<ParamField path="children" type="TextNode[]">
+  An array of `TextNode` objects to flow across columns. Use this when you have multiple paragraphs with different fonts or line heights. Each `TextNode` is measured independently; line breaks between nodes are preserved.
+</ParamField>
+
+<ParamField path="font" type="string">
+  Font string applied to the implicit `TextNode` created from `content`. Has no effect when `children` is used (each child node carries its own `font`).
+</ParamField>
+
+<ParamField path="lineHeight" type="number">
+  Line height in pixels used both for text measurement and for column-balance arithmetic. Defaults to `fontSize * 1.4` estimated from the `font` string, or `22.4px` when no font is set.
+</ParamField>
+
+<ParamField path="width" type="number">
+  Container width in pixels. Required — the engine uses this to compute `columnWidth`.
+</ParamField>
+
+<ParamField path="height" type="number">
+  Container height in pixels. When provided it acts as the target column height: content fills each column to this height before spilling to the next. When omitted the engine sets the output height to the tallest column after balancing.
+</ParamField>
+
+<ParamField path="padding" type="number">Uniform inner padding in pixels.</ParamField>
+<ParamField path="paddingTop" type="number">Top padding in pixels.</ParamField>
+<ParamField path="paddingRight" type="number">Right padding in pixels.</ParamField>
+<ParamField path="paddingBottom" type="number">Bottom padding in pixels.</ParamField>
+<ParamField path="paddingLeft" type="number">Left padding in pixels.</ParamField>
+
+### Example
+
+<CodeGroup>
+
+```ts Three-column article (content shorthand)
+import { createLayout } from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+await document.fonts.ready
+
+const articleText = `Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.`
+
+const boxes = createLayout({
+  type: 'magazine',
+  columnCount: 3,
+  columnGap: 24,
+  content: articleText,
+  font: '15px Georgia',
+  lineHeight: 24,
+  width: 960,
+  padding: 32,
+}).usePretext(pretext).compute()
+```
+
+```ts Multiple paragraphs with different styles
+import { createLayout } from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+await document.fonts.ready
+
+const boxes = createLayout({
+  type: 'magazine',
+  columnCount: 2,
+  columnGap: 32,
+  width: 800,
+  height: 600,  // fixed height — content fills to this, then clips
+  children: [
+    {
+      type: 'text',
+      content: 'Opening paragraph with a slightly larger font to introduce the piece.',
+      font: '18px Georgia',
+      lineHeight: 28,
+    },
+    {
+      type: 'text',
+      content: 'Body paragraph with standard sizing. The magazine node flows this text into the next column when the first is full.',
+      font: '15px Georgia',
+      lineHeight: 24,
+    },
+  ],
+}).usePretext(pretext).compute()
+```
+
+</CodeGroup>
+
+<Note>
+`MagazineNode` is designed for **newspaper-style column text flow** — long-form text that snakes across equal-width columns. For image grids, dashboard layouts, or mixed content, use `GridNode` or `FlexNode` with `wrap: true` instead.
+</Note>

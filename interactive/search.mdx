@@ -1,0 +1,289 @@
+---
+title: "Full-Text Search"
+---
+
+LayoutSans intercepts `Ctrl+F` (or `Cmd+F` on Mac) in the document `keydown` capture phase, preventing the browser's native find-in-page dialog from opening. Instead, it runs an in-memory full-text search over all `text` and `heading` nodes in the layout tree and paints match highlights directly on the canvas.
+
+Zero DOM reads occur in the search hot path. All geometry comes from pre-computed `BoxRecord` world-space coordinates and `TextLineData` grapheme widths — no `measureText()` calls are made after the initial `compute()`.
+
+## Enabling search
+
+Search is enabled by default when you construct an `InteractionBridge`. The built-in panel UI appears at the top-right corner of the canvas wrapper when Ctrl+F is pressed.
+
+```ts
+const bridge = new InteractionBridge(canvas, engine, {
+  searchUI: true,   // default; set false to supply your own UI
+  onScrollTo:     (y) => { scrollY = y; repaint() },
+  requestRepaint: repaint,
+})
+```
+
+<Note>
+  `InteractionBridge` injects the Ctrl+F keyboard listener at construction time. You do not need to call any additional setup method.
+</Note>
+
+## Painting search highlights
+
+Add the following to your RAF loop, after painting background and content but before text glyphs:
+
+```ts
+function loop() {
+  ctx.clearRect(0, 0, W, H)
+  paintBackground(ctx)
+  paintContent(ctx, boxes, scrollY)
+
+  if (bridge.search.isOpen && bridge.search.matches.length > 0) {
+    paintSearchHighlights(
+      ctx,
+      bridge.search.matches,
+      bridge.search.activeIndex,
+      scrollY,
+      canvas.clientHeight,
+      'rgba(255, 220, 0, 0.4)',   // inactive match color
+      'rgba(255, 160, 0, 0.7)',   // active match color
+    )
+  }
+
+  paintTextGlyphs(ctx)
+  bridge.sync(scrollY)
+  requestAnimationFrame(loop)
+}
+```
+
+`paintSearchHighlights` is O(visible matches) — it culls rects that fall outside the current viewport automatically.
+
+## `paintSearchHighlights()` signature
+
+```ts
+paintSearchHighlights(
+  ctx: CanvasRenderingContext2D,
+  matches: SearchMatchRect[],
+  activeIndex: number,
+  scrollY: number,
+  viewportH: number,
+  inactiveColor?: string,   // default: 'rgba(255, 220, 0, 0.45)'
+  activeColor?:   string,   // default: 'rgba(255, 165, 0, 0.75)'
+): void
+```
+
+## Search API
+
+All search methods are on `bridge.search` (a `LayoutSearch` instance).
+
+### Panel control
+
+<ParamField path="bridge.search.openPanel()" type="void">
+  Open the search panel (or focus its input if already open). This is the same action triggered by Ctrl+F.
+
+  ```ts
+  bridge.search.openPanel()
+  ```
+</ParamField>
+
+<ParamField path="bridge.search.closePanel()" type="void">
+  Close the search panel and clear all match highlights. Triggers `requestRepaint` so the canvas erases the highlights on the next frame.
+</ParamField>
+
+### Searching
+
+<ParamField path="bridge.search.search(query, options?)" type="SearchMatchRect[]">
+  Execute a full-text search and return all matches. The results are also stored in `bridge.search.matches`.
+
+  ```ts
+  const matches = bridge.search.search('layout', {
+    caseSensitive: false,
+    wholeWord:     false,
+  })
+  console.log(`Found ${matches.length} matches`)
+  ```
+</ParamField>
+
+### Navigation
+
+<ParamField path="bridge.search.nextMatch()" type="void">
+  Advance to the next match, wrapping around at the end. Triggers an animated scroll to center the match in the viewport.
+</ParamField>
+
+<ParamField path="bridge.search.prevMatch()" type="void">
+  Move to the previous match, wrapping around at the start.
+</ParamField>
+
+<ParamField path="bridge.search.goToMatch(index)" type="void">
+  Jump to a specific match by 0-based index. Out-of-range indices wrap around automatically.
+
+  ```ts
+  bridge.search.goToMatch(0)   // first match
+  bridge.search.goToMatch(bridge.search.matches.length - 1)  // last match
+  ```
+</ParamField>
+
+### State
+
+<ParamField path="bridge.search.isOpen" type="boolean">
+  `true` when the search panel is visible and highlights should be painted. Check this before calling `paintSearchHighlights()` in your RAF loop.
+</ParamField>
+
+<ParamField path="bridge.search.matches" type="SearchMatchRect[]">
+  All matches from the most recent `search()` call, in document order. Each entry carries:
+
+  ```ts
+  interface SearchMatchRect {
+    nodeId:    string   // ID of the matched text/heading node
+    charStart: number   // Grapheme-counted start offset (inclusive)
+    charEnd:   number   // Grapheme-counted end offset (exclusive)
+    rect: {             // World-space pixel rect (scrollY not applied)
+      x:      number
+      y:      number
+      width:  number
+      height: number
+    }
+  }
+  ```
+</ParamField>
+
+<ParamField path="bridge.search.activeIndex" type="number">
+  0-based index of the currently highlighted match. Displayed as `(activeIndex + 1) of total` in the built-in panel.
+</ParamField>
+
+## `SearchOptions`
+
+<ParamField path="caseSensitive" type="boolean" default="false">
+  When `true`, the query must match the exact case of the source text. When `false` (default), both the query and source text are lowercased before comparison.
+</ParamField>
+
+<ParamField path="wholeWord" type="boolean" default="false">
+  When `true`, only matches where both adjacent characters (if present) are non-word characters are returned. Uses ASCII word character detection (`[A-Za-z0-9_]`) consistent with JavaScript's `\w`.
+</ParamField>
+
+## Built-in panel UI vs. custom UI
+
+### Built-in panel (`searchUI: true`)
+
+When `searchUI: true` (the default), `InteractionBridge` injects a floating panel into the canvas wrapper:
+
+```
+┌──────────────────────────────────────┐
+│ [Find…          ] [2 of 7] [‹] [›] [×] │
+└──────────────────────────────────────┘
+```
+
+- Input debounces at 50 ms and triggers `search()` automatically.
+- `Enter` → next match; `Shift+Enter` → previous match.
+- `Escape` closes the panel.
+- Supports `prefers-color-scheme: dark` automatically.
+- The panel is injected with a single `<style data-ls-search>` tag to avoid double-injection across multiple instances.
+
+### Custom UI (`searchUI: false`)
+
+Set `searchUI: false` and call the search API methods directly from your own UI components.
+
+```ts
+const bridge = new InteractionBridge(canvas, engine, {
+  searchUI: false,
+  onScrollTo:     (y) => { scrollY = y; repaint() },
+  requestRepaint: repaint,
+})
+
+// Wire your own input:
+myInput.addEventListener('input', () => {
+  const matches = bridge.search.search(myInput.value, { caseSensitive: false })
+  myCountLabel.textContent = `${matches.length} results`
+  if (matches.length > 0) bridge.search.goToMatch(0)
+})
+
+myNextBtn.addEventListener('click', () => bridge.search.nextMatch())
+myPrevBtn.addEventListener('click', () => bridge.search.prevMatch())
+myCloseBtn.addEventListener('click', () => bridge.search.closePanel())
+```
+
+<Note>
+  Even with `searchUI: false`, Ctrl+F is still intercepted — it calls `openPanel()`, which calls your `requestRepaint` callback so the canvas repaints with existing highlights. If you want to suppress Ctrl+F entirely, do not pass `requestRepaint` and gate `paintSearchHighlights` on your own open state.
+</Note>
+
+## Complete example with custom UI
+
+```ts
+import {
+  createLayout,
+  InteractionBridge,
+  attachMouseHandlers,
+  paintSearchHighlights,
+} from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+await document.fonts.ready
+
+const engine = createLayout(root).usePretext(pretext)
+engine.compute()
+await engine.buildIndex()
+
+const bridge = new InteractionBridge(canvas, engine, {
+  searchUI:       false,
+  onScrollTo:     (y) => { scrollY = y },
+  requestRepaint: () => repaint(),
+})
+
+attachMouseHandlers({ canvas, engine, getScrollY: () => scrollY, requestRepaint: repaint })
+
+// Custom search UI bindings
+const searchInput = document.getElementById('search-input') as HTMLInputElement
+const countEl     = document.getElementById('search-count') as HTMLSpanElement
+
+searchInput.addEventListener('input', () => {
+  const q = searchInput.value.trim()
+  if (!q) { bridge.search.closePanel(); return }
+
+  bridge.search.openPanel()
+  const matches = bridge.search.search(q, { caseSensitive: false })
+  countEl.textContent = `${matches.length} match${matches.length !== 1 ? 'es' : ''}`
+  if (matches.length > 0) bridge.search.goToMatch(0)
+  repaint()
+})
+
+document.getElementById('prev-btn')!.addEventListener('click', () => {
+  bridge.search.prevMatch()
+  repaint()
+})
+document.getElementById('next-btn')!.addEventListener('click', () => {
+  bridge.search.nextMatch()
+  repaint()
+})
+
+// RAF loop
+function loop() {
+  ctx.clearRect(0, 0, W, H)
+  paintContent(ctx, boxes, scrollY)
+
+  if (bridge.search.isOpen && bridge.search.matches.length > 0) {
+    paintSearchHighlights(
+      ctx,
+      bridge.search.matches,
+      bridge.search.activeIndex,
+      scrollY,
+      canvas.clientHeight,
+    )
+  }
+
+  paintTextGlyphs(ctx)
+  bridge.sync(scrollY)
+  requestAnimationFrame(loop)
+}
+requestAnimationFrame(loop)
+```
+
+## Keyboard shortcuts
+
+The following shortcuts are active whenever an `InteractionBridge` is mounted, regardless of whether the built-in panel UI is used:
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl/Cmd+F` | Open search panel (or focus its input if already open) |
+| `Ctrl/Cmd+G` | Next match (only when panel is open) |
+| `Ctrl/Cmd+Shift+G` | Previous match (only when panel is open) |
+| `Enter` (in panel input) | Next match |
+| `Shift+Enter` (in panel input) | Previous match |
+| `Escape` (focus inside panel) | Close panel |
+
+<Tip>
+  The scroll-to-match animation uses a cubic ease-out curve over 200 ms by default. Pass `scrollDuration: 0` to `SearchConstructorOptions` (via `InteractionBridge`) to jump instantly.
+</Tip>

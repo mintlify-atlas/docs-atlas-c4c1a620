@@ -1,0 +1,93 @@
+---
+title: "Introduction"
+description: "LayoutSans is a pure TypeScript 2D flex/grid layout engine. No DOM. No WASM. Exact pixel positions for every node."
+---
+
+LayoutSans gives you CSS-style flex and grid layout without a browser. Pass a tree of nodes with flex/grid rules and get back exact pixel positions for every box.
+
+It works in Node, Bun, Deno, Cloudflare Workers, and the browser — any JavaScript runtime. There is no async initialization, no DOM dependency, and no WASM binary to load.
+
+**v0.2** adds a complete interactive text stack on top of the pure-canvas renderer: text selection, clipboard copy, Ctrl+F search, hyperlinks, and screen-reader accessibility — with O(viewport) DOM node count regardless of total item count.
+
+## Why LayoutSans exists
+
+The browser is a constraint, not a requirement.
+
+- `getBoundingClientRect` forces synchronous reflows. For server-rendered layouts, virtual lists, canvas renderers, and PDF engines, the DOM is overhead you do not need.
+- **Yoga** is the production flexbox engine from Meta and it is excellent — but it ships 300+ kB of WASM, requires async initialization, and does not run everywhere.
+- **LayoutSans** is the missing layer after [Pretext](https://github.com/chenglou/pretext). Pretext tells you *how big* text is. LayoutSans tells you *where everything goes*. Together they replace browser layout with pure math.
+
+<Tip>
+  If you are building a canvas renderer, PDF generator, server-side layout engine, or virtual list, LayoutSans removes the last dependency on the browser.
+</Tip>
+
+## Performance
+
+Measured at 100,000 items on Chrome 120, M1 MacBook Pro.
+
+| | **LayoutSans** | DOM layout | Yoga WASM |
+|---|:---:|:---:|:---:|
+| 100 boxes | **0.27 ms** | 8.0 ms | 0.80 ms |
+| 10,000 boxes | **4.82 ms** | 800 ms | 8.0 ms |
+| 100,000 var-height | **46 ms** | crashes | 85 ms |
+| `buildIndex()` at 100k | **< 15 ms** | — | — |
+| Hit-test query (R-Tree) | **< 0.5 ms** | — | — |
+| Sub-glyph cursor resolve | **< 0.1 ms** | — | — |
+| Bundle size | **~17 kB gz** | browser only | 300+ kB gz |
+| Node / Bun / Deno | ✅ | ❌ | WASM only |
+| Cloudflare Workers | ✅ | ❌ | ❌ |
+| Async init required | none | ❌ | ✅ |
+| Zero dependencies | ✅ | — | ❌ |
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Flex and grid layout" icon="table-columns">
+    Full flex row/column with `gap`, `justifyContent`, `alignItems`, `wrap`, and flex grow/shrink. Grid with equal-width columns and rows. Absolute positioning. Magazine-style multi-column text flow.
+  </Card>
+  <Card title="Pure TypeScript, ~17 kB" icon="feather">
+    Zero runtime dependencies. No WASM. No native bindings. Synchronous layout — call `compute()` and use the result immediately.
+  </Card>
+  <Card title="Text measurement via Pretext" icon="text-size">
+    Integrates with `@chenglou/pretext` for sub-glyph text measurement and wrapping. Text and heading nodes report exact pixel heights based on real glyph metrics.
+  </Card>
+  <Card title="Spatial R-Tree index" icon="magnifying-glass-location">
+    `buildIndex()` constructs a packed R-Tree from the layout result. Hit-test any point in under 0.5 ms even at 100,000 nodes.
+  </Card>
+  <Card title="Interactive text (v0.2)" icon="i-cursor">
+    Text selection with mouse drag, clipboard copy, Ctrl+F full-text search with canvas highlights, hyperlink handling, and double-click word selection.
+  </Card>
+  <Card title="Accessibility (v0.2)" icon="universal-access">
+    Virtualized shadow semantic tree exposed to VoiceOver, NVDA, and JAWS. O(viewport) DOM node count regardless of total item count.
+  </Card>
+</CardGroup>
+
+<Note>
+  LayoutSans does not paint to canvas. It computes positions. Your rendering code reads the `BoxRecord[]` output and draws however it wants — Canvas 2D, WebGL, SVG, or a server-side PDF library.
+</Note>
+
+## Node types at a glance
+
+LayoutSans supports the following node types in a layout tree:
+
+| Type | Description |
+|---|---|
+| `flex` | Flex container. Row or column direction, gap, justify, align, wrap. |
+| `box` | Plain leaf node. Size from explicit dimensions or flex growth. |
+| `grid` | Grid container with equal-width columns or equal-height rows. |
+| `absolute` | Absolutely positioned box relative to its nearest ancestor. |
+| `text` | Inline text measured via Pretext. Wraps at the container width. |
+| `heading` | Semantic heading (h1–h6). Measured identically to `text`. |
+| `link` | Hyperlink wrapper. Emits `href` and `target` on the BoxRecord. |
+| `magazine` | Multi-column text flow container. |
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="package" href="/installation">
+    Install via npm, yarn, or pnpm and configure TypeScript.
+  </Card>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Build a working flex layout and render it to canvas in minutes.
+  </Card>
+</CardGroup>

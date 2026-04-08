@@ -1,0 +1,150 @@
+---
+title: "attachMouseHandlers()"
+---
+
+`attachMouseHandlers()` wires up all canvas mouse and keyboard event listeners needed for interactive text: selection drag, word selection on double-click, link navigation on click, and Shift+Click to extend an existing selection.
+
+## Signature
+
+```ts
+function attachMouseHandlers(opts: MouseHandlerOptions): () => void
+```
+
+Returns a `detach` function. Call it to remove all event listeners and release internal drag state.
+
+## MouseHandlerOptions
+
+<ParamField path="canvas" type="HTMLCanvasElement" required>
+  The canvas element to attach listeners to. `attachMouseHandlers` sets `tabindex="0"` on the canvas if not already present, which is required for keyboard shortcuts (Ctrl+A, Ctrl+C) to work.
+</ParamField>
+
+<ParamField path="engine" type="LayoutEngine" required>
+  The `LayoutEngine` instance. Handlers read `engine.textLineMap`, call `engine.queryPoint()` for R-Tree hit-testing, and mutate `engine.selection` to update the selection state.
+</ParamField>
+
+<ParamField path="getScrollY" type="() => number" required>
+  Returns the current vertical scroll offset in world-space pixels. Called on every mouse event to convert viewport-relative coordinates to world-space coordinates that match the `BoxRecord` coordinate system.
+</ParamField>
+
+<ParamField path="getContentOffsetX" type="() => number">
+  Returns the current horizontal content offset in CSS pixels. If your paint loop uses `ctx.translate(ox, 0)` to center content horizontally, pass `() => ox` here. The value is subtracted from the raw canvas-space X coordinate before hit-testing, so the cursor lands at the correct sub-glyph position.
+
+  **Default:** `() => 0` (content starts at the canvas left edge)
+</ParamField>
+
+<ParamField path="requestRepaint" type="() => void" required>
+  Schedule a canvas repaint. Called whenever the selection changes. Typically this schedules a `requestAnimationFrame` if one is not already pending. RAF coalescing is handled internally — multiple `mousemove` events within one frame result in only a single repaint.
+</ParamField>
+
+<ParamField path="onLinkClick" type="(href: string, target: string) => boolean">
+  Override link navigation. Called when the user clicks a rendered link node (zero-drift mouseup over a `BoxRecord` with `nodeType === 'link'`). Return `false` to prevent the default `window.open` / `location.href` behavior.
+</ParamField>
+
+## Return value
+
+<ResponseField name="detach" type="() => void">
+  Removes all event listeners attached by `attachMouseHandlers` and resets internal drag state. Call this when the canvas is unmounted or when the layout changes and you need to re-attach with new options.
+</ResponseField>
+
+## Handled events
+
+| Event | Behavior |
+|---|---|
+| `mousedown` | Begins a selection drag from the clicked text cursor. Shift+Click extends the current selection from its existing anchor. Clicking empty space clears the selection. |
+| `mousemove` | During drag: updates the focus cursor and schedules a coalesced RAF repaint. During hover: updates `canvas.style.cursor` to `'text'` over text nodes, `'pointer'` over links, and `'default'` elsewhere. |
+| `mouseup` | Commits the drag selection. Zero-drift mouseup (< 4px) over a link node triggers navigation. |
+| `dblclick` | Expands the selection to the word under the cursor using Pretext segment `kind` boundaries (`'space'`, `'zero-width-break'`, `'hard-break'`). Works correctly across line-wrapped words. |
+| `keydown` | **Ctrl/Cmd+A** — select all text nodes in document order. **Ctrl/Cmd+C** — copy selected text to the OS clipboard via `engine.copySelectedText()`. |
+
+<Note>
+  All selection painting happens in the caller's RAF loop via [`paintSelection()`](/api/paint-helpers#paintselection). `attachMouseHandlers` never calls Canvas 2D APIs directly — it only mutates `engine.selection` and calls `requestRepaint`.
+</Note>
+
+## When to call `detach()`
+
+Call `detach()` in the same cleanup path as `bridge.destroy()`:
+
+- On component unmount / page navigation
+- Before re-calling `attachMouseHandlers` with different options (e.g., after a layout engine swap)
+
+```ts
+// React example
+useEffect(() => {
+  const detach = attachMouseHandlers({ canvas, engine, getScrollY, requestRepaint })
+  return () => detach()
+}, [engine])
+```
+
+## Complete example
+
+<CodeGroup>
+
+```ts Basic setup
+import { createLayout, InteractionBridge, attachMouseHandlers } from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+await document.fonts.ready
+
+const canvas = document.querySelector('canvas')!
+const engine = createLayout(root).usePretext(pretext)
+engine.compute()
+await engine.buildIndex()
+
+let scrollY = 0
+let rafPending = false
+
+function repaint() {
+  if (rafPending) return
+  rafPending = true
+  requestAnimationFrame(() => {
+    rafPending = false
+    paintFrame()
+  })
+}
+
+const detach = attachMouseHandlers({
+  canvas,
+  engine,
+  getScrollY:     () => scrollY,
+  requestRepaint: repaint,
+  onLinkClick: (href, target) => {
+    // Return false to prevent default navigation
+    if (href.startsWith('/internal')) {
+      myRouter.push(href)
+      return false
+    }
+    return true // allow default
+  },
+})
+
+// On unmount:
+detach()
+```
+
+```ts Horizontally centered canvas
+// If your layout is centered with ctx.translate(ox, 0), pass getContentOffsetX
+// so hit-testing accounts for the horizontal offset.
+
+const containerW = 1200
+const contentW   = 800
+const ox = (containerW - contentW) / 2   // 200px left margin
+
+ctx.save()
+ctx.translate(ox, 0)
+paintContent()
+ctx.restore()
+
+const detach = attachMouseHandlers({
+  canvas,
+  engine,
+  getScrollY:       () => scrollY,
+  getContentOffsetX: () => ox,
+  requestRepaint:   repaint,
+})
+```
+
+</CodeGroup>
+
+<Warning>
+  `getScrollY` is called on **every** `mousedown`, `mousemove`, and `mouseup` event. Do not perform expensive work inside it. Reading a module-level `let scrollY` variable (updated by your scroll handler) is the correct pattern.
+</Warning>

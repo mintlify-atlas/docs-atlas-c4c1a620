@@ -1,0 +1,258 @@
+---
+title: 'Flex layout'
+description: 'Lay out children in a row or column with gap, alignment, and wrapping.'
+---
+
+A `FlexNode` is a container that positions its children along a single main axis — either a horizontal row or a vertical column. It implements the same grow/shrink/align model as CSS Flexbox but runs entirely in pure TypeScript with no DOM or WASM dependency.
+
+The engine performs three passes: measure fixed sizes, distribute free space to flex-grow children, then place each child using justification and alignment offsets.
+
+## Interface
+
+```ts
+interface FlexNode extends BaseNode {
+  type: 'flex'
+  direction?: 'row' | 'column'
+  gap?: number
+  rowGap?: number
+  columnGap?: number
+  justifyContent?: 'flex-start' | 'center' | 'flex-end' | 'space-between' | 'space-around' | 'space-evenly'
+  alignItems?: 'flex-start' | 'center' | 'flex-end' | 'stretch'
+  alignSelf?: 'flex-start' | 'center' | 'flex-end' | 'stretch' | 'auto'
+  wrap?: boolean
+  // BaseNode (all optional unless noted)
+  id?: string
+  width?: number
+  height?: number
+  minWidth?: number
+  maxWidth?: number
+  minHeight?: number
+  maxHeight?: number
+  padding?: number
+  paddingTop?: number
+  paddingRight?: number
+  paddingBottom?: number
+  paddingLeft?: number
+  margin?: number
+  marginTop?: number
+  marginRight?: number
+  marginBottom?: number
+  marginLeft?: number
+  flex?: number
+  flexShrink?: number
+  flexBasis?: number
+  children?: Node[]
+}
+```
+
+## Properties
+
+### Layout
+
+<ParamField path="type" type='"flex"' required>
+  Node discriminator. Must be `'flex'`.
+</ParamField>
+
+<ParamField path="direction" type='"row" | "column"' default="row">
+  Main axis direction. `'row'` places children left-to-right; `'column'` places them top-to-bottom.
+</ParamField>
+
+<ParamField path="gap" type="number">
+  Uniform gap in pixels between children on both axes. Overridden by `rowGap` or `columnGap` when those are set.
+</ParamField>
+
+<ParamField path="rowGap" type="number">
+  Gap in pixels between rows (cross-axis gap in a `direction: 'row'` container; main-axis gap in a `direction: 'column'` container). Takes precedence over `gap` on the relevant axis.
+</ParamField>
+
+<ParamField path="columnGap" type="number">
+  Gap in pixels between columns (main-axis gap in a `direction: 'row'` container; cross-axis gap in a `direction: 'column'` container). Takes precedence over `gap` on the relevant axis.
+</ParamField>
+
+<ParamField path="justifyContent" type="string" default="flex-start">
+  Distributes children along the **main** axis. Accepted values:
+
+  | Value | Behaviour |
+  |---|---|
+  | `flex-start` | Pack at the start of the axis |
+  | `center` | Center as a group |
+  | `flex-end` | Pack at the end of the axis |
+  | `space-between` | First and last items at edges; equal gaps between |
+  | `space-around` | Equal half-gap before first and after last item |
+  | `space-evenly` | Equal gap before, between, and after every item |
+</ParamField>
+
+<ParamField path="alignItems" type="string" default="stretch">
+  Aligns children along the **cross** axis. Accepted values:
+
+  | Value | Behaviour |
+  |---|---|
+  | `stretch` | Grow each child to fill the cross dimension of the container |
+  | `flex-start` | Align to the cross-axis start |
+  | `center` | Center on the cross axis |
+  | `flex-end` | Align to the cross-axis end |
+</ParamField>
+
+<ParamField path="alignSelf" type="string">
+  Per-child override of the parent's `alignItems`. Set this on the **child** node, not the container. Accepts the same four values as `alignItems` plus `'auto'` (defer to parent). Ignored when applied to the container itself.
+</ParamField>
+
+<ParamField path="wrap" type="boolean" default="false">
+  When `true`, children that overflow the main axis wrap onto additional lines.
+</ParamField>
+
+<ParamField path="children" type="Node[]">
+  Child nodes rendered inside this flex container.
+</ParamField>
+
+### Size constraints
+
+<ParamField path="width" type="number">
+  Fixed width in pixels. Required on the root node. Optional for children — omit to let the flex algorithm size the child.
+</ParamField>
+
+<ParamField path="height" type="number">
+  Fixed height in pixels. Optional — column containers auto-size to their content height when omitted.
+</ParamField>
+
+<ParamField path="minWidth" type="number">
+  Minimum width constraint in pixels. Applied after flex-grow distributes space.
+</ParamField>
+
+<ParamField path="maxWidth" type="number">
+  Maximum width constraint in pixels. Applied after flex-grow distributes space.
+</ParamField>
+
+<ParamField path="minHeight" type="number">
+  Minimum height constraint in pixels.
+</ParamField>
+
+<ParamField path="maxHeight" type="number">
+  Maximum height constraint in pixels.
+</ParamField>
+
+### Spacing
+
+<ParamField path="padding" type="number">
+  Uniform inner padding in pixels on all four sides. Individual sides override this value.
+</ParamField>
+
+<ParamField path="paddingTop" type="number">Top padding in pixels.</ParamField>
+<ParamField path="paddingRight" type="number">Right padding in pixels.</ParamField>
+<ParamField path="paddingBottom" type="number">Bottom padding in pixels.</ParamField>
+<ParamField path="paddingLeft" type="number">Left padding in pixels.</ParamField>
+
+<ParamField path="margin" type="number">
+  Uniform outer margin in pixels on all four sides. Individual sides override this value. Margins are subtracted from the space available to the child before flex distribution.
+</ParamField>
+
+<ParamField path="marginTop" type="number">Top margin in pixels.</ParamField>
+<ParamField path="marginRight" type="number">Right margin in pixels.</ParamField>
+<ParamField path="marginBottom" type="number">Bottom margin in pixels.</ParamField>
+<ParamField path="marginLeft" type="number">Left margin in pixels.</ParamField>
+
+### Flex child properties
+
+These properties are set on the **child** node to control how it participates in the parent flex container.
+
+<ParamField path="flex" type="number">
+  Flex-grow factor. The child receives `flex / totalFlex` of the container's remaining main-axis space after fixed-size children are placed. Setting `flex: 1` on multiple siblings splits remaining space equally.
+</ParamField>
+
+<ParamField path="flexShrink" type="number" default="1">
+  Weight used when the container overflows the main axis. The child shrinks proportionally to `flexShrink * flexBasis` relative to other shrinkable siblings. Set to `0` to prevent the child from shrinking.
+</ParamField>
+
+<ParamField path="flexBasis" type="number">
+  Initial main-axis size before grow/shrink is applied. Takes precedence over `width` (in a row) or `height` (in a column) when set. Omit to use the child's explicit dimension.
+</ParamField>
+
+## Examples
+
+<CodeGroup>
+
+```ts Simple row
+import { createLayout } from 'layout-sans'
+
+const boxes = createLayout({
+  type: 'flex',
+  direction: 'row',
+  width: 800,
+  height: 64,
+  gap: 12,
+  alignItems: 'center',
+  children: [
+    { type: 'box', width: 120, height: 40 },
+    { type: 'box', flex: 1 },           // grows to fill remaining space
+    { type: 'box', width: 80, height: 40 },
+  ],
+}).compute()
+```
+
+```ts Column with auto height
+import { createLayout } from 'layout-sans'
+
+// Height is omitted — the engine derives it from children.
+const boxes = createLayout({
+  type: 'flex',
+  direction: 'column',
+  width: 400,
+  gap: 16,
+  padding: 24,
+  children: [
+    { type: 'box', width: 352, height: 48 },
+    { type: 'box', width: 352, height: 120 },
+    { type: 'box', width: 352, height: 48 },
+  ],
+}).compute()
+```
+
+```ts Nested flex
+import { createLayout } from 'layout-sans'
+
+const boxes = createLayout({
+  type: 'flex',
+  direction: 'row',
+  width: 1024,
+  height: 768,
+  children: [
+    {
+      type: 'flex',
+      direction: 'column',
+      width: 240,
+      gap: 8,
+      padding: 16,
+      children: [
+        { type: 'box', flex: 1 },  // sidebar items grow vertically
+        { type: 'box', height: 40 },
+      ],
+    },
+    { type: 'box', flex: 1 },  // main content area
+  ],
+}).compute()
+```
+
+```ts Wrapping card grid
+import { createLayout } from 'layout-sans'
+
+const cardChildren = Array.from({ length: 9 }, () => ({
+  type: 'box' as const,
+  width: 200,
+  height: 160,
+}))
+
+const boxes = createLayout({
+  type: 'flex',
+  direction: 'row',
+  width: 680,
+  gap: 16,
+  wrap: true,
+  children: cardChildren,
+}).compute()
+```
+
+</CodeGroup>
+
+<Tip>
+Use `FlexNode` when children have **different sizes** or when you need alignment and distribution (`justifyContent`, `alignItems`). For uniform-cell layouts — equal-width columns or equal-height rows with a fixed item count — `GridNode` is simpler: set `columns` or `rows` and the engine divides the available space automatically.
+</Tip>

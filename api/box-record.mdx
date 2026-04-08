@@ -1,0 +1,293 @@
+---
+title: 'BoxRecord'
+description: 'The output type returned by engine.compute(). One record per node, with absolute canvas coordinates.'
+---
+
+`BoxRecord` is the output type produced by [`engine.compute()`](/api/layout-engine#compute). The engine returns a flat array of `BoxRecord` objects in depth-first tree-traversal order — one record for every node in the layout tree.
+
+```ts
+import { createLayout } from 'layout-sans'
+
+const boxes = createLayout(root).compute()
+// boxes: BoxRecord[]
+```
+
+## BoxRecord
+
+```ts
+interface BoxRecord {
+  nodeId:       string
+  x:            number
+  y:            number
+  width:        number
+  height:       number
+  nodeType:     'flex' | 'grid' | 'text' | 'heading' | 'link' | 'box' | 'absolute' | 'magazine'
+  textContent?: string
+  href?:        string
+  target?:      string
+  rel?:         string
+}
+```
+
+### Fields
+
+<ResponseField name="nodeId" type="string" required>
+  The node's stable identifier.
+
+  If the node has an explicit `id` field, that value is used. Otherwise the engine auto-assigns the node's path in the tree using dot notation: `'0'` for the root, `'0.0'` for its first child, `'0.1.2'` for the third child of the second child of the root.
+
+  ```ts
+  // Auto-assigned IDs
+  { nodeId: '0',     ... }  // root
+  { nodeId: '0.0',   ... }  // root's first child
+  { nodeId: '0.1',   ... }  // root's second child
+  { nodeId: '0.1.0', ... }  // root's second child's first child
+
+  // Custom ID via node.id
+  // { type: 'box', id: 'sidebar', ... } → nodeId: 'sidebar'
+  ```
+</ResponseField>
+
+<ResponseField name="x" type="number" required>
+  Absolute X position in canvas space, in pixels. Always in world coordinates — if the canvas scrolls, subtract `scrollY` (or `scrollX`) when converting to screen coordinates.
+</ResponseField>
+
+<ResponseField name="y" type="number" required>
+  Absolute Y position in canvas space, in pixels.
+</ResponseField>
+
+<ResponseField name="width" type="number" required>
+  Computed width of this node, in pixels.
+</ResponseField>
+
+<ResponseField name="height" type="number" required>
+  Computed height of this node, in pixels.
+</ResponseField>
+
+<ResponseField name="nodeType" type="string" required>
+  Discriminator that mirrors the originating node's `type` field. Use this to gate access to the optional fields below.
+
+  | Value | Source node |
+  |---|---|
+  | `'flex'` | `FlexNode` |
+  | `'grid'` | `GridNode` |
+  | `'text'` | `TextNode` |
+  | `'heading'` | `HeadingNode` |
+  | `'link'` | `LinkNode` |
+  | `'box'` | `BoxNode` |
+  | `'absolute'` | `AbsoluteNode` |
+  | `'magazine'` | `MagazineNode` |
+</ResponseField>
+
+<ResponseField name="textContent" type="string">
+  The node's plain-text string. Populated for `'text'` and `'heading'` nodes. `undefined` for all other node types.
+</ResponseField>
+
+<ResponseField name="href" type="string">
+  Link destination URL. Populated for `'link'` nodes only.
+</ResponseField>
+
+<ResponseField name="target" type="string">
+  Link browsing context (`'_blank'`, `'_self'`, etc.). Populated for `'link'` nodes only.
+</ResponseField>
+
+<ResponseField name="rel" type="string">
+  Link relation attribute (e.g. `'noopener noreferrer'`). Populated for `'link'` nodes only.
+
+  When the originating `LinkNode` has `target: '_blank'` and no explicit `rel`, the engine automatically sets `rel` to `'noopener noreferrer'` on the emitted record.
+</ResponseField>
+
+---
+
+## Node ID assignment
+
+Every `BoxRecord` receives a `nodeId` that is stable across re-renders as long as the tree structure does not change.
+
+**Auto-assigned path IDs** use dot-separated integer indices starting from `'0'` for the root:
+
+```ts
+createLayout({
+  type: 'flex',
+  width: 800,
+  height: 400,
+  children: [
+    { type: 'box', flex: 1 },        // nodeId: '0.0'
+    {
+      type: 'flex',
+      direction: 'column',
+      children: [
+        { type: 'text', content: 'Hello' },  // nodeId: '0.1.0'
+        { type: 'text', content: 'World' },  // nodeId: '0.1.1'
+      ],
+    },                                       // nodeId: '0.1'
+  ],
+}).compute()
+// root → '0'
+```
+
+**Custom IDs** are set via the `id` field on any node and are used verbatim:
+
+```ts
+{ type: 'box', id: 'hero-image', width: 1200, height: 400 }
+// → nodeId: 'hero-image'
+```
+
+<Tip>
+  Assign explicit `id` values to nodes you need to reference by name — for example, nodes targeted by `setSelection()` or looked up in `textLineMap`. This avoids fragile path-based IDs that change when sibling nodes are inserted or removed.
+</Tip>
+
+---
+
+## Working with BoxRecord output
+
+### Build a lookup map
+
+```ts
+const boxes = engine.compute()
+const recordMap = new Map<string, BoxRecord>(
+  boxes.map(r => [r.nodeId, r])
+)
+
+const hero = recordMap.get('hero-image')
+```
+
+### Render to canvas
+
+```ts
+for (const r of boxes) {
+  ctx.strokeRect(r.x, r.y - scrollY, r.width, r.height)
+
+  if (r.nodeType === 'text' || r.nodeType === 'heading') {
+    // Text glyphs are painted separately via Pretext / textLineMap
+  }
+
+  if (r.nodeType === 'link') {
+    // Track link regions for click handling
+    linkZones.push({ x: r.x, y: r.y, w: r.width, h: r.height, href: r.href! })
+  }
+}
+```
+
+### Filter by node type
+
+```ts
+const textRecords    = boxes.filter(r => r.nodeType === 'text' || r.nodeType === 'heading')
+const linkRecords    = boxes.filter(r => r.nodeType === 'link')
+const containerBoxes = boxes.filter(r => r.nodeType === 'flex' || r.nodeType === 'grid')
+```
+
+---
+
+## TextLineData
+
+`TextLineData` is stored in `engine.textLineMap` — one entry per text or heading node — after `compute()` runs with Pretext available. It holds sub-glyph layout data that lets the selection engine resolve character positions without calling `measureText()` in the mousemove hot path.
+
+```ts
+interface TextLineData {
+  nodeId:     string
+  lines:      LayoutLine[]
+  prepared:   PreparedTextWithSegments
+  lineHeight: number
+  font:       string
+  originX:    number
+  originY:    number
+}
+```
+
+<ResponseField name="nodeId" type="string" required>
+  The `nodeId` of the corresponding text or heading node.
+</ResponseField>
+
+<ResponseField name="lines" type="LayoutLine[]" required>
+  Materialized visual lines produced by `layoutWithLines()`. Each `LayoutLine` has a `text` string and per-segment width data. Indexed by visual line number.
+</ResponseField>
+
+<ResponseField name="prepared" type="PreparedTextWithSegments" required>
+  The Pretext segment handle — result of `prepareWithSegments()`. Exposes `widths`, `breakableWidths`, `breakablePrefixWidths`, and `segments`. Keep this reference alive; do not let it be garbage-collected.
+</ResponseField>
+
+<ResponseField name="lineHeight" type="number" required>
+  Line height in pixels used during layout. This is the value the canvas paint layer must use — deviating will cause selection highlight heights to be wrong.
+</ResponseField>
+
+<ResponseField name="font" type="string" required>
+  The CSS font string this node was measured with (e.g. `'15px/1.65 Inter, sans-serif'`). Assign this to `ctx.font` before painting text glyphs. Using a different font string than Pretext used during measurement will cause glyph widths to differ from the stored segment widths, making selection highlights land at shifted positions.
+</ResponseField>
+
+<ResponseField name="originX" type="number" required>
+  Cached `record.x` value — absolute X position of this node in canvas space. Updated by the engine each time the coordinate system is translated. Avoids a `Map` lookup in the mousemove hot path.
+</ResponseField>
+
+<ResponseField name="originY" type="number" required>
+  Cached `record.y` value — absolute Y position of this node in canvas space.
+</ResponseField>
+
+---
+
+## SelectionCursor
+
+A `SelectionCursor` identifies a precise character position within the layout — down to grapheme index and pixel offset within a line.
+
+```ts
+interface SelectionCursor {
+  nodeId:         string
+  lineIndex:      number
+  segmentIndex:   number
+  graphemeIndex:  number
+  pixelX:         number
+}
+```
+
+<ResponseField name="nodeId" type="string" required>
+  The text or heading node this cursor belongs to.
+</ResponseField>
+
+<ResponseField name="lineIndex" type="number" required>
+  Zero-based index of the visual line within the node.
+</ResponseField>
+
+<ResponseField name="segmentIndex" type="number" required>
+  Zero-based index of the Pretext segment on `lineIndex`.
+</ResponseField>
+
+<ResponseField name="graphemeIndex" type="number" required>
+  Zero-based grapheme cluster index within the segment. Grapheme counting is used throughout so that emoji and multi-codepoint characters are treated as single units.
+</ResponseField>
+
+<ResponseField name="pixelX" type="number" required>
+  Horizontal pixel position of this cursor within the node, relative to `originX`. Used by `paintSelection` to draw the text cursor and selection rectangles at the correct position.
+</ResponseField>
+
+---
+
+## SelectionRange
+
+A `SelectionRange` describes a text selection as two `SelectionCursor` endpoints.
+
+```ts
+interface SelectionRange {
+  anchor: SelectionCursor
+  focus:  SelectionCursor
+}
+```
+
+<ResponseField name="anchor" type="SelectionCursor" required>
+  The point where the selection started (mousedown position, or the start argument passed to `setSelection()`).
+</ResponseField>
+
+<ResponseField name="focus" type="SelectionCursor" required>
+  The point where the selection currently ends (current mouse position, or the end argument passed to `setSelection()`). The focus may be before or after the anchor.
+</ResponseField>
+
+`SelectionRange` is obtained from `engine.selection.get()` and passed to `paintSelection`:
+
+```ts
+const sel = engine.selection.get()  // SelectionRange | null
+if (sel) {
+  paintSelection(
+    ctx, sel, recordMap,
+    engine.textLineMap, engine.getOrderedTextNodeIds(),
+    scrollY, viewportHeight, '#6c7aff55',
+  )
+}
+```

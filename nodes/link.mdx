@@ -1,0 +1,226 @@
+---
+title: 'Links'
+description: 'Interactive hyperlink wrapper that handles click navigation, keyboard focus, and screen-reader accessibility.'
+---
+
+A `LinkNode` wraps any set of child nodes in a clickable hyperlink. The engine lays out the children normally inside the link's bounding box and emits a `BoxRecord` that the interaction layer uses for hit-testing and navigation.
+
+## How links work
+
+LayoutSans handles links at two layers:
+
+**Canvas interaction layer**
+
+The `attachMouseHandlers` function registers a `click` listener on the canvas element. When a click lands on a `BoxRecord` with `nodeType: 'link'`, the interaction layer calls `window.open(href, target)` for `_blank` targets or `window.location.assign(href)` for same-tab navigation. The cursor changes to `pointer` on hover via a `mousemove` listener that queries the spatial R-Tree index.
+
+**Shadow Semantic Tree**
+
+The `InteractionBridge` maintains a lightweight off-screen DOM that mirrors the layout tree structure. Each `LinkNode` is represented as an `<a>` element with `href`, `target`, `rel`, and `aria-label` attributes. This tree is never painted — it exists solely for keyboard navigation (Tab focus) and screen readers (VoiceOver, NVDA, JAWS).
+
+## Interface
+
+```ts
+interface LinkNode extends BaseNode {
+  type: 'link'
+  href: string
+  target?: '_blank' | '_self' | '_parent' | '_top'
+  rel?: string
+  aria?: { label?: string }
+  children?: Node[]
+  // BaseNode (all optional)
+  id?: string
+  width?: number
+  height?: number
+  minWidth?: number
+  maxWidth?: number
+  minHeight?: number
+  maxHeight?: number
+  padding?: number
+  paddingTop?: number
+  paddingRight?: number
+  paddingBottom?: number
+  paddingLeft?: number
+  margin?: number
+  marginTop?: number
+  marginRight?: number
+  marginBottom?: number
+  marginLeft?: number
+  flex?: number
+  flexShrink?: number
+  flexBasis?: number
+}
+```
+
+## Properties
+
+<ParamField path="type" type='"link"' required>
+  Node discriminator. Must be `'link'`.
+</ParamField>
+
+<ParamField path="href" type="string" required>
+  Destination URL. Passed verbatim to `window.open` or `window.location.assign` and to the `href` attribute of the Shadow Semantic Tree `<a>` element.
+</ParamField>
+
+<ParamField path="target" type='"_blank" | "_self" | "_parent" | "_top"' default="_self">
+  Browsing context for the navigation:
+
+  | Value | Behaviour |
+  |---|---|
+  | `_self` | Open in the same tab (default) |
+  | `_blank` | Open in a new tab or window |
+  | `_parent` | Open in the parent browsing context |
+  | `_top` | Open in the topmost browsing context |
+</ParamField>
+
+<ParamField path="rel" type="string">
+  Link relation attribute written to both the `BoxRecord` and the Shadow Semantic Tree `<a rel="...">`. When `target` is `'_blank'` and `rel` is not provided, the engine automatically sets `rel = 'noopener noreferrer'` on the emitted `BoxRecord` to prevent the opened page from accessing `window.opener`. Pass an explicit value to override this default.
+</ParamField>
+
+<ParamField path="aria" type="object">
+  ARIA attributes for screen readers.
+
+  <Expandable title="aria properties">
+    <ParamField path="aria.label" type="string">
+      Accessible label for the link. Written as `aria-label` on the Shadow Semantic Tree `<a>` element. Use this when the link's visual content (e.g. an icon box) does not convey the link destination to screen-reader users. Example: `'View project on GitHub'`.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField path="children" type="Node[]">
+  Child nodes laid out inside the link's bounding box. Any node type is valid — text, headings, boxes, nested flex containers, and even other links.
+</ParamField>
+
+### Size and spacing
+
+<ParamField path="width" type="number">
+  Width of the link's bounding box in pixels. When omitted the box sizes to its children (requires at least one child with an explicit width).
+</ParamField>
+
+<ParamField path="height" type="number">
+  Height of the link's bounding box in pixels. When omitted the box sizes to its children.
+</ParamField>
+
+<ParamField path="padding" type="number">Uniform inner padding in pixels.</ParamField>
+<ParamField path="paddingTop" type="number">Top padding in pixels.</ParamField>
+<ParamField path="paddingRight" type="number">Right padding in pixels.</ParamField>
+<ParamField path="paddingBottom" type="number">Bottom padding in pixels.</ParamField>
+<ParamField path="paddingLeft" type="number">Left padding in pixels.</ParamField>
+
+<ParamField path="margin" type="number">Uniform outer margin in pixels.</ParamField>
+<ParamField path="marginTop" type="number">Top margin in pixels.</ParamField>
+<ParamField path="marginRight" type="number">Right margin in pixels.</ParamField>
+<ParamField path="marginBottom" type="number">Bottom margin in pixels.</ParamField>
+<ParamField path="marginLeft" type="number">Left margin in pixels.</ParamField>
+
+<ParamField path="flex" type="number">Flex-grow factor when used as a flex child.</ParamField>
+<ParamField path="flexShrink" type="number" default="1">Flex-shrink weight when used as a flex child.</ParamField>
+<ParamField path="flexBasis" type="number">Initial main-axis size before grow/shrink when used as a flex child.</ParamField>
+
+## Examples
+
+<CodeGroup>
+
+```ts Text link (same tab)
+import { createLayout } from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+await document.fonts.ready
+
+const boxes = createLayout({
+  type: 'flex',
+  direction: 'column',
+  width: 600,
+  gap: 8,
+  padding: 24,
+  children: [
+    {
+      type: 'link',
+      href: '/docs/getting-started',
+      children: [
+        {
+          type: 'text',
+          content: 'Read the getting started guide',
+          font: '16px Inter',
+          width: 552,
+        },
+      ],
+    },
+  ],
+}).usePretext(pretext).compute()
+```
+
+```ts External link (new tab)
+import { createLayout } from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+await document.fonts.ready
+
+// rel is auto-set to 'noopener noreferrer' because target is '_blank'.
+const boxes = createLayout({
+  type: 'link',
+  href: 'https://github.com/BaselAshraf81/layout-sans',
+  target: '_blank',
+  aria: { label: 'View LayoutSans on GitHub (opens in new tab)' },
+  width: 240,
+  children: [
+    {
+      type: 'flex',
+      direction: 'row',
+      gap: 8,
+      alignItems: 'center',
+      children: [
+        { type: 'box', width: 20, height: 20, id: 'github-icon' },
+        {
+          type: 'text',
+          content: 'GitHub',
+          font: '14px Inter',
+          width: 212,
+        },
+      ],
+    },
+  ],
+}).usePretext(pretext).compute()
+```
+
+```ts Navigation bar with multiple links
+import { createLayout } from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+await document.fonts.ready
+
+const navItems = [
+  { label: 'Home',  href: '/' },
+  { label: 'Docs',  href: '/docs' },
+  { label: 'Blog',  href: '/blog' },
+]
+
+const boxes = createLayout({
+  type: 'flex',
+  direction: 'row',
+  width: 800,
+  height: 56,
+  alignItems: 'center',
+  gap: 4,
+  paddingLeft: 16,
+  paddingRight: 16,
+  children: navItems.map(item => ({
+    type: 'link' as const,
+    href: item.href,
+    padding: 8,
+    children: [
+      {
+        type: 'text' as const,
+        content: item.label,
+        font: '14px Inter',
+        width: 80,
+      },
+    ],
+  })),
+}).usePretext(pretext).compute()
+```
+
+</CodeGroup>
+
+<Warning>
+When `target` is `'_blank'` and you do not provide `rel`, the engine automatically sets `rel = 'noopener noreferrer'` on the emitted `BoxRecord` to prevent the opened page from accessing `window.opener` (a cross-origin security risk). If you need a different `rel` value for `_blank` links — for example `'noopener'` only — pass it explicitly and the auto-default is skipped.
+</Warning>

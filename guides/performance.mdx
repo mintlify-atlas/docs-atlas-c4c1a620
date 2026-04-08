@@ -1,0 +1,170 @@
+---
+title: "Performance"
+---
+
+LayoutSans is designed to stay well within real-time frame budgets even at 100,000 items. The numbers below are measured on Chrome 120, M1 MacBook Pro.
+
+---
+
+## Performance budget
+
+| Metric | Budget |
+|---|---|
+| `engine.compute()` | < 5 ms |
+| `engine.buildIndex()` | < 15 ms (idle callback) |
+| Mousemove hit-test (R-Tree) | < 0.5 ms |
+| Sub-glyph char resolution | < 0.1 ms |
+| Selection repaint | < 1 ms |
+| `bridge.sync()` per frame | < 2 ms |
+| DOM node count total | ≤ 700 |
+| Canvas frame time | < 3 ms |
+
+These budgets assume 100,000 variable-height items with Pretext-measured text nodes. Simpler layouts (no text measurement, no interactive features) are proportionally faster.
+
+---
+
+## Benchmark comparison
+
+| Scenario | LayoutSans | DOM layout | Yoga WASM |
+|---|---:|---:|---:|
+| 100 flex boxes | **0.27 ms** | 8.0 ms | 0.80 ms |
+| 10,000 flex boxes | **4.82 ms** | 800 ms | 8.0 ms |
+| 100,000 var-height | **46 ms** | crashes | 85 ms |
+| `buildIndex()` at 100k | **11 ms** | — | — |
+| `queryPoint()` p95 at 100k | **< 0.5 ms** | — | — |
+| `resolvePixelToCursor()` p95 | **< 0.1 ms** | — | — |
+| Bundle size | **~17 kB gz** | browser only | 300+ kB gz |
+
+<Tip>
+Run the benchmarks yourself with `npm run bench`. The suite covers all scenarios in the table above and outputs per-run timing to the console.
+</Tip>
+
+---
+
+## Fast paths
+
+The flex solver has two O(n) fast paths that avoid the full multi-pass algorithm when conditions allow:
+
+**`solveFlexColumn`** — O(n) fast path for `direction: 'column'` containers where all children have fixed heights, no `flex-grow`/`flex-shrink`, no wrapping, and `alignItems: 'stretch'`. This covers the common case of vertical lists.
+
+**`solveFlexRow`** — Symmetric O(n) fast path for `direction: 'row'` containers with fixed-width children. Added in v0.1.2.
+
+When neither fast path applies, the full flexbox solver runs. For most real layouts one of the fast paths fires for the majority of containers.
+
+---
+
+## Optimization tips
+
+<Steps>
+  <Step title="Call usePretext() before compute()">
+    Pretext enables synchronous glyph-width measurement and pre-computes `breakablePrefixWidths` for every text segment. Without it, selection and hit-testing fall back to slower paths (or are unavailable).
+
+    ```ts
+    import * as pretext from '@chenglou/pretext'
+
+    const engine = createLayout(root).usePretext(pretext)
+    const boxes  = engine.compute()
+    ```
+  </Step>
+
+  <Step title="Await document.fonts.ready before compute()">
+    `engine.compute()` reads real glyph widths via `ctx.measureText` at call time. If the page fonts are still downloading, measurements fall back to the system font and the stored `textLineMap` geometry will be wrong. Selection rects and search highlights land at shifted positions when the correct font later paints.
+
+    ```ts
+    // Module context (top-level await)
+    await document.fonts.ready
+    const boxes = engine.compute()
+
+    // Non-async context
+    document.fonts.ready.then(() => {
+      const boxes = engine.compute()
+    })
+    ```
+  </Step>
+
+  <Step title="Build the index via requestIdleCallback (automatic)">
+    `engine.buildIndex()` uses `requestIdleCallback` internally. Call it without `await` immediately after `compute()` so the index builds during the browser's idle time, never blocking the first paint or the RAF loop.
+
+    ```ts
+    const boxes = engine.compute()
+    engine.buildIndex()             // non-blocking
+    requestAnimationFrame(paintFrame)  // first frame paints immediately
+    ```
+  </Step>
+
+  <Step title="Never call bridge.sync() before painting">
+    `bridge.sync(scrollY)` writes `transform` styles to the shadow DOM, which can trigger a compositor update. If called before painting, the canvas's `getBoundingClientRect()` may be stale, shifting every hit-test for that frame.
+
+    ```ts
+    function paintFrame() {
+      paintBackground()
+      paintHighlights()
+      paintText()
+      bridge.sync(scrollY)   // always LAST
+    }
+    ```
+  </Step>
+
+  <Step title="Cull invisible records in the render loop">
+    Only paint `BoxRecord`s whose Y range overlaps the viewport. For a 100k-item list this reduces per-frame draw calls from 100,000 to roughly 15.
+
+    ```ts
+    for (const record of boxes) {
+      if (record.y + record.height < scrollY) continue
+      if (record.y > scrollY + viewportH) continue
+      paintRecord(ctx, record, scrollY)
+    }
+    ```
+
+    See [Virtualization](/guides/virtualization) for the full pattern.
+  </Step>
+
+  <Step title="Reuse the engine — only re-call compute() when layout changes">
+    `compute()` is fast, but it is still work. On scroll events the layout is static — only the canvas paint origin (scrollY) changes. Reuse the existing `BoxRecord[]` and call `compute()` again only when the node tree or container size changes.
+
+    ```ts
+    // Scroll: no recompute needed
+    canvas.addEventListener('wheel', (e) => {
+      scrollY += e.deltaY
+      requestAnimationFrame(paintFrame)  // just repaint
+    })
+
+    // Resize: recompute required
+    resizeObserver.observe(container, () => {
+      boxes = engine.compute()          // recompute
+      engine.buildIndex()               // rebuild index
+      bridge.rebuild()                  // rebuild shadow tree
+      requestAnimationFrame(paintFrame)
+    })
+    ```
+  </Step>
+</Steps>
+
+---
+
+## Memory allocation
+
+The R-Tree (`SpatialIndex`) stores all geometry in a single `Float32Array`. There are zero per-query allocations in the hot path (`queryPoint`). The stack used during DFS traversal is pre-allocated to 128 slots and is never resized for typical document layouts.
+
+`engine.compute()` produces a new `BoxRecord[]` on each call. The previous result is overwritten in `_lastRecords`. If you hold a reference to the old array, it will be garbage collected normally.
+
+---
+
+## Running the benchmarks
+
+```bash
+npm run bench
+```
+
+The benchmark suite runs all scenarios from the comparison table and prints per-run timing to stdout. Results vary by machine; the table in this guide reflects M1 MacBook Pro / Chrome 120 / V8.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Virtualization" href="/guides/virtualization">
+    How to cull invisible nodes and use the R-Tree for O(log n) hit-testing.
+  </Card>
+  <Card title="Browser Compatibility" href="/guides/browser-compat">
+    Minimum browser versions and fallback behavior.
+  </Card>
+</CardGroup>

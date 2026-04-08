@@ -1,0 +1,250 @@
+---
+title: 'Text & headings'
+description: 'Render and measure typographic content using exact per-glyph widths from Pretext.'
+---
+
+`TextNode` and `HeadingNode` are the typographic primitives in LayoutSans. Both are measured using [Pretext](https://github.com/chenglou/pretext), a pure-math text measurement library that returns exact glyph widths without triggering browser layout.
+
+The engine calls `prepareWithSegments()` at compute time, which returns breakable prefix widths for every segment. These are stored in `textLineMap` alongside the materialized line positions so the interaction layer can resolve mouse coordinates to character offsets without calling `measureText()` again on every mousemove.
+
+## How text measurement works
+
+When you provide a `content` string and a `font` string:
+
+1. The engine calls `pretext.prepare(content, font)` to get a `PreparedText` handle.
+2. `layoutWithLines()` wraps the text into lines that fit within `width`, using the font's glyph widths.
+3. The resulting `LayoutLine[]` array is stored in `engine.textLineMap` alongside the node ID.
+4. Each `BoxRecord` for a text or heading node carries `textContent` for use by the search and clipboard layers.
+
+If you pass a `preparedText` handle directly, the engine skips the `prepare()` call and uses your handle. This is useful when you prepare text ahead of time in a worker thread. When both `preparedText` and `content` are provided, `preparedText` takes precedence.
+
+<Warning>
+Call `await document.fonts.ready` before `engine.compute()`. Glyph widths are read at compute time using the font metrics reported by the browser. If fonts are still loading when `compute()` runs, widths are measured against the fallback system font and stored permanently in `textLineMap`. Selection highlights and search matches will land at incorrect positions once the real font paints.
+
+```ts
+await document.fonts.ready
+const boxes = engine.compute()
+```
+</Warning>
+
+## TextNode
+
+A `TextNode` renders a paragraph or any block of body text, measured and wrapped to fit `width`.
+
+### Interface
+
+```ts
+interface TextNode extends BaseNode {
+  type: 'text'
+  content: string
+  preparedText?: PreparedText
+  font?: string
+  lineHeight?: number
+  // BaseNode (all optional)
+  id?: string
+  width?: number
+  height?: number
+  minWidth?: number
+  maxWidth?: number
+  minHeight?: number
+  maxHeight?: number
+  padding?: number
+  paddingTop?: number
+  paddingRight?: number
+  paddingBottom?: number
+  paddingLeft?: number
+  margin?: number
+  marginTop?: number
+  marginRight?: number
+  marginBottom?: number
+  marginLeft?: number
+  flex?: number
+  flexShrink?: number
+  flexBasis?: number
+}
+```
+
+### Properties
+
+<ParamField path="type" type='"text"' required>
+  Node discriminator. Must be `'text'`.
+</ParamField>
+
+<ParamField path="content" type="string" required>
+  The string to measure and lay out. Required unless you provide `preparedText`. Line breaks in the string are honoured; Pretext also inserts soft wraps at word boundaries to fit within `width`.
+</ParamField>
+
+<ParamField path="preparedText" type="PreparedText">
+  A `PreparedText` handle returned by `pretext.prepare()`. Pass this as an alternative to `content + font` when you want to prepare text ahead of time (for example in a worker). When both `preparedText` and `content` are provided, `preparedText` takes precedence and `content` is ignored.
+</ParamField>
+
+<ParamField path="font" type="string">
+  A CSS font string in the same format accepted by `CanvasRenderingContext2D.font`, e.g. `'16px Inter'` or `'500 14px/1.5 "Fira Code"'`. The string is passed verbatim to `pretext.prepare()` — it must exactly match the loaded font face. If omitted, the engine falls back to `'16px sans-serif'`.
+</ParamField>
+
+<ParamField path="lineHeight" type="number">
+  Line height in pixels. Controls both the visual spacing between lines and the height of each selection highlight rectangle. Defaults to `fontSize * 1.4`, where `fontSize` is estimated from the font string.
+</ParamField>
+
+<ParamField path="width" type="number">
+  Width of the text box in pixels. Required for wrapping — the engine wraps lines to fit this width. When used inside a `FlexNode` with `flex: 1`, the engine passes the computed cell width down automatically.
+</ParamField>
+
+<ParamField path="height" type="number">
+  Fixed height of the text box in pixels. When omitted the engine sets height to the total height of all wrapped lines (`lineCount * lineHeight`).
+</ParamField>
+
+<ParamField path="flex" type="number">Flex-grow factor when used as a flex child.</ParamField>
+<ParamField path="flexShrink" type="number" default="1">Flex-shrink weight when used as a flex child.</ParamField>
+<ParamField path="flexBasis" type="number">Initial main-axis size before grow/shrink when used as a flex child.</ParamField>
+
+### Example
+
+```ts
+import { createLayout } from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+await document.fonts.ready
+
+const engine = createLayout({
+  type: 'flex',
+  direction: 'column',
+  width: 600,
+  gap: 16,
+  padding: 24,
+  children: [
+    {
+      type: 'text',
+      content: 'LayoutSans runs entirely in TypeScript with no DOM or WASM dependency.',
+      font: '16px Inter',
+      lineHeight: 24,
+      width: 552,
+    },
+    {
+      type: 'text',
+      content: 'Pretext provides exact per-glyph widths so text wraps at the correct pixel.',
+      font: '14px Inter',
+      width: 552,
+    },
+  ],
+}).usePretext(pretext)
+
+const boxes = engine.compute()
+```
+
+---
+
+## HeadingNode
+
+A `HeadingNode` renders a heading at one of six semantic levels (h1–h6). It is measured identically to `TextNode` but uses a tighter default line height and surfaces the `level` in the Shadow Semantic Tree as the correct `<h1>`–`<h6>` element for screen readers and copied text.
+
+### Interface
+
+```ts
+interface HeadingNode extends BaseNode {
+  type: 'heading'
+  level: 1 | 2 | 3 | 4 | 5 | 6
+  content: string
+  font?: string
+  lineHeight?: number
+  // BaseNode (all optional)
+  id?: string
+  width?: number
+  height?: number
+  padding?: number
+  paddingTop?: number
+  paddingRight?: number
+  paddingBottom?: number
+  paddingLeft?: number
+  margin?: number
+  marginTop?: number
+  marginRight?: number
+  marginBottom?: number
+  marginLeft?: number
+  flex?: number
+  flexShrink?: number
+  flexBasis?: number
+}
+```
+
+### Properties
+
+<ParamField path="type" type='"heading"' required>
+  Node discriminator. Must be `'heading'`.
+</ParamField>
+
+<ParamField path="level" type="1 | 2 | 3 | 4 | 5 | 6" required>
+  Semantic heading level. Maps to `<h1>` through `<h6>` in the Shadow Semantic Tree that the `InteractionBridge` maintains for screen readers. Does not affect font size — supply the appropriate `font` string for each level yourself.
+</ParamField>
+
+<ParamField path="content" type="string" required>
+  The heading text to measure and render.
+</ParamField>
+
+<ParamField path="font" type="string">
+  CSS font string for this heading, e.g. `'bold 32px Inter'`. Must exactly match the loaded font face. If omitted, falls back to `'16px sans-serif'`.
+</ParamField>
+
+<ParamField path="lineHeight" type="number">
+  Line height in pixels. Defaults to `fontSize * 1.2` — tighter than body text to suit typical heading usage.
+</ParamField>
+
+<ParamField path="width" type="number">
+  Width of the heading box in pixels. Required for multi-line headings. Single-line headings in a column flex container typically receive the full container width automatically.
+</ParamField>
+
+### Example
+
+<CodeGroup>
+
+```ts Single heading
+import { createLayout } from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+await document.fonts.ready
+
+const boxes = createLayout({
+  type: 'heading',
+  level: 1,
+  content: 'Getting started',
+  font: 'bold 36px Inter',
+  width: 800,
+}).usePretext(pretext).compute()
+```
+
+```ts Article with heading and body
+import { createLayout } from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+await document.fonts.ready
+
+const boxes = createLayout({
+  type: 'flex',
+  direction: 'column',
+  width: 720,
+  gap: 12,
+  padding: 48,
+  children: [
+    {
+      type: 'heading',
+      level: 2,
+      content: 'Why no DOM?',
+      font: 'bold 24px Inter',
+      width: 624,
+    },
+    {
+      type: 'text',
+      content: 'getBoundingClientRect forces synchronous reflows. For server-rendered layouts, virtual lists, and canvas renderers, the DOM is overhead you do not need.',
+      font: '16px Inter',
+      lineHeight: 26,
+      width: 624,
+    },
+  ],
+}).usePretext(pretext).compute()
+```
+
+</CodeGroup>
+
+<Note>
+The `font` string must match the font face that is actually loaded in the document. Use the same string you pass to `@font-face { font-family }` in CSS, including weight keywords or numeric weights if applicable. Mismatches between the `font` string used during measurement and the font painted on the canvas cause glyph widths to differ from the stored segment data, producing selection highlights at shifted positions.
+</Note>

@@ -1,0 +1,247 @@
+---
+title: "InteractionBridge"
+---
+
+`InteractionBridge` is the OS bridge that connects a pure-canvas LayoutSans renderer to the operating system's text interaction surface. It owns four subsystems:
+
+- **Clipboard** — desktop Ctrl/Cmd+C via a single hidden `<textarea>` (the Proxy Caret)
+- **Mobile handles** — native teardrop selection handles via a long-press detector that mirrors the hit `TextNode` into the Proxy Caret with real screen geometry
+- **Search** — in-memory full-text search engine and optional panel UI (`LayoutSearch`)
+- **Shadow Semantic Tree** — virtualized accessibility DOM for screen readers and keyboard Tab navigation
+
+The bridge injects exactly **one** `<textarea>` into the DOM regardless of how many items are rendered. The textarea is `0×0` and fully transparent at rest; it never shows text to sighted users.
+
+## Constructor
+
+```ts
+new InteractionBridge(
+  canvas: HTMLCanvasElement,
+  engine: LayoutEngine,
+  options?: InteractionOptions
+)
+```
+
+<ParamField path="canvas" type="HTMLCanvasElement" required>
+  The canvas element that LayoutSans renders into. The Proxy Caret `<textarea>` is injected as a sibling of this element. The canvas's parent must be a positioned container (`position: relative` or better) — the bridge sets this automatically if the parent is `static`.
+</ParamField>
+
+<ParamField path="engine" type="LayoutEngine" required>
+  The `LayoutEngine` instance returned by `createLayout(...).usePretext(pretext)`. The bridge reads `engine.selection`, `engine.textLineMap`, `engine.getAllRecords()`, and `engine.queryPoint()`.
+</ParamField>
+
+<ParamField path="options" type="InteractionOptions">
+  Optional configuration. All fields have sensible defaults. See [InteractionOptions](#interactionoptions) below.
+</ParamField>
+
+## InteractionOptions
+
+<ParamField path="searchUI" type="boolean">
+  Opt in to the built-in search panel UI. When `true` (the default), pressing Ctrl+F / Cmd+F opens a floating search bar above the canvas. Set to `false` to build your own UI and call `bridge.search` APIs directly.
+
+  **Default:** `true`
+</ParamField>
+
+<ParamField path="selectionColor" type="string">
+  CSS color string used to fill selection highlight rectangles on the canvas.
+
+  **Default:** `'rgba(0, 120, 215, 0.35)'` in light mode, `'rgba(100, 155, 255, 0.38)'` in dark mode (detected once at module load via `prefers-color-scheme`).
+</ParamField>
+
+<ParamField path="searchHighlightColor" type="string">
+  Canvas fill color for non-active search match highlights.
+
+  **Default:** `'rgba(255, 220, 0, 0.45)'`
+</ParamField>
+
+<ParamField path="searchActiveColor" type="string">
+  Canvas fill color for the currently focused search match.
+
+  **Default:** `'rgba(255, 165, 0, 0.7)'`
+</ParamField>
+
+<ParamField path="onLinkClick" type="(href: string, target: string) => boolean">
+  Override link navigation. The bridge calls this function when the user clicks a rendered link. Return `false` to prevent the default `window.open` / `location.href` behavior and handle navigation yourself.
+</ParamField>
+
+<ParamField path="onSelectionChange" type="(text: string) => void">
+  Called synchronously whenever the canvas selection changes — on every mouse drag tick, on programmatic `engine.setSelection()` / `engine.clearSelection()`, and on mobile handle drag. `text` is the plain-text string of the current selection, or `''` when the selection is empty.
+</ParamField>
+
+<ParamField path="onScrollTo" type="(y: number) => void">
+  Called by the search engine's scroll-to-match animation on every RAF frame. You must update your `scrollY` state variable and schedule a repaint when this fires. If not provided, the bridge tracks `scrollY` internally — callers using the `bridge.sync(scrollY)` pattern should pass their state setter here.
+</ParamField>
+
+<ParamField path="requestRepaint" type="() => void">
+  Schedule a canvas repaint outside the normal RAF loop. Called when the search panel closes (to erase highlights) and when search results change while the panel is open. If not provided, callers are responsible for scheduling a repaint on the next frame.
+</ParamField>
+
+## Methods
+
+### `sync(scrollY)`
+
+```ts
+bridge.sync(scrollY: number): void
+```
+
+Synchronizes all DOM subsystems to the current viewport state. Call this on **every RAF frame, after the canvas has been painted**.
+
+<Warning>
+  You must call `bridge.sync()` **after** painting, never before. Calling it before painting can trigger a layout recalculation that shifts the canvas position before `getBoundingClientRect()` is read, breaking all subsequent hit-tests for that frame.
+</Warning>
+
+Internally `sync()` updates the cached scroll offset and viewport height, then drives the Shadow Semantic Tree's virtual accessibility DOM. Its execution budget is under 2 ms at 100,000 items.
+
+---
+
+### `rebuild()`
+
+```ts
+bridge.rebuild(): void
+```
+
+Force-rebuilds all internal state from the current `engine.compute()` result. Call this after the layout engine recomputes (e.g., on window resize or content change).
+
+`rebuild()` resets the mobile Proxy Caret mirror state, flushes and rebuilds the Shadow Semantic Tree, and updates the `FocusController`'s record map.
+
+---
+
+### `destroy()`
+
+```ts
+bridge.destroy(): void
+```
+
+Removes all DOM nodes injected by the bridge and detaches all event listeners. Call this when the canvas is unmounted to prevent memory leaks.
+
+## Properties
+
+### `search`
+
+```ts
+bridge.search: LayoutSearch
+```
+
+The in-memory full-text search engine and optional panel UI. Exposes:
+
+| Member | Type | Description |
+|---|---|---|
+| `search.isOpen` | `boolean` | Whether the search panel is currently visible |
+| `search.matches` | `SearchMatchRect[]` | All resolved pixel-rect matches for the current query. Import type `SearchMatchRect` from `layout-sans`. |
+| `search.activeIndex` | `number` | Index of the currently focused match |
+| `search.openPanel()` | `() => void` | Programmatically open the search panel |
+| `search.closePanel()` | `() => void` | Programmatically close the panel |
+| `search.search(query, opts?)` | `(q, opts) => void` | Run a query (`caseSensitive?`, `wholeWord?`) |
+| `search.nextMatch()` | `() => void` | Advance to the next match |
+| `search.prevMatch()` | `() => void` | Go to the previous match |
+| `search.goToMatch(i)` | `(i: number) => void` | Jump to a specific match by index |
+
+Pass `bridge.search.matches` and `bridge.search.activeIndex` to [`paintSearchHighlights()`](/api/paint-helpers#paintsearchhighlights) inside your RAF loop.
+
+---
+
+### `focusController`
+
+```ts
+bridge.focusController: FocusController
+```
+
+Tracks which shadow `<a>` link element currently holds keyboard focus. The RAF loop reads `focusController.activeFocusNodeId` each frame and calls [`paintFocusRing()`](/api/paint-helpers#paintfocusring) when it is non-null.
+
+| Member | Type | Description |
+|---|---|---|
+| `focusController.activeFocusNodeId` | `string \| null` | nodeId of the focused link, or `null` |
+| `focusController.paintActive(ctx, scrollY, color?)` | method | Convenience: paints the ring if a node is focused |
+
+## The Proxy Caret
+
+The bridge injects exactly one `<textarea class="ls-proxy-caret">` into the DOM as a sibling of the canvas. At rest it is `0×0`, fully transparent, and has `tabIndex="-1"` and `aria-hidden="true"` — it has zero visual footprint and does not interfere with the page's layout.
+
+It is **never** set to `display: none` or `visibility: hidden`. Those properties remove the element from the OS accessibility tree, which breaks the `navigator.clipboard` API and prevents native mobile teardrop handles from working.
+
+On mobile, during a long-press, the textarea is temporarily given the screen geometry of the hit `TextNode` so the OS positions teardrop handles at the correct coordinates. It is restored to `0×0` after the user's copy gesture completes.
+
+## Complete setup example
+
+```ts
+import {
+  createLayout,
+  InteractionBridge,
+  attachMouseHandlers,
+  paintSelection,
+  paintSearchHighlights,
+} from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+// 1. Wait for web fonts — glyph widths are read at compute() time
+await document.fonts.ready
+
+const canvas = document.querySelector('canvas')!
+const ctx = canvas.getContext('2d')!
+const CH = canvas.clientHeight
+
+// 2. Build engine + spatial index
+const engine = createLayout(root).usePretext(pretext)
+engine.compute()
+await engine.buildIndex()
+
+let scrollY = 0
+
+function repaint() { requestAnimationFrame(loop) }
+
+// 3. Mount the bridge
+const bridge = new InteractionBridge(canvas, engine, {
+  searchUI: true,
+  onScrollTo:        (y) => { scrollY = y; repaint() },
+  requestRepaint:    repaint,
+  onSelectionChange: (text) => console.log('selected:', text),
+})
+
+// 4. Attach mouse handlers
+const detach = attachMouseHandlers({
+  canvas,
+  engine,
+  getScrollY: () => scrollY,
+  requestRepaint: repaint,
+})
+
+// 5. RAF loop — paint first, sync bridge last
+const recordMap = new Map(engine.getAllRecords().map(r => [r.nodeId, r]))
+
+function loop() {
+  paintCanvasBackground()
+  paintContent()
+
+  const sel = engine.selection.get()
+  if (sel) {
+    paintSelection(
+      ctx, sel, recordMap, engine.textLineMap,
+      engine.getOrderedTextNodeIds(), scrollY, CH,
+    )
+  }
+
+  if (bridge.search.isOpen) {
+    paintSearchHighlights(
+      ctx,
+      bridge.search.matches,
+      bridge.search.activeIndex,
+      scrollY, CH,
+    )
+  }
+
+  bridge.sync(scrollY) // always AFTER painting
+
+  requestAnimationFrame(loop)
+}
+
+loop()
+
+// 6. Cleanup on unmount
+function unmount() {
+  detach()
+  bridge.destroy()
+}
+```
+
+<Note>
+  Build `recordMap` once after `engine.compute()` (and rebuild it after `bridge.rebuild()`), not on every RAF frame. Creating a `new Map()` on every frame allocates ~1 object per record per second and will trigger GC pauses at large item counts.
+</Note>

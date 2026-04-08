@@ -1,0 +1,145 @@
+---
+title: "Installation"
+description: "Install LayoutSans and its peer dependency via your preferred package manager."
+---
+
+## Requirements
+
+- **Node.js** >= 18 (for Node.js environments)
+- **TypeScript** >= 5.0 recommended
+
+LayoutSans also runs in Bun, Deno, Cloudflare Workers, and modern browsers without any additional configuration.
+
+## Install
+
+LayoutSans has one peer dependency: `@chenglou/pretext`. Install both together.
+
+<CodeGroup>
+
+```bash npm
+npm install layout-sans @chenglou/pretext
+```
+
+```bash yarn
+yarn add layout-sans @chenglou/pretext
+```
+
+```bash pnpm
+pnpm add layout-sans @chenglou/pretext
+```
+
+</CodeGroup>
+
+<Note>
+  `@chenglou/pretext` is listed as a peer dependency, not a bundled dependency. You must install it explicitly alongside `layout-sans`.
+</Note>
+
+### Why is Pretext a peer dependency?
+
+[Pretext](https://github.com/chenglou/pretext) is the pure-math text measurement layer that LayoutSans builds on. It measures real glyph widths for `text` and `heading` nodes — the same widths a browser would compute — without calling into any DOM API.
+
+Keeping Pretext as a peer dependency means:
+
+- You can upgrade Pretext independently of LayoutSans.
+- Your bundler deduplicates a single copy even if other packages also depend on Pretext.
+- If you are only using `box`, `flex`, and `grid` nodes with no text, you can skip the `usePretext()` call and Pretext is never loaded.
+
+## Import
+
+```ts
+import { createLayout } from 'layout-sans'
+```
+
+For JavaScript (CommonJS):
+
+```js
+const { createLayout } = require('layout-sans')
+```
+
+LayoutSans ships dual ESM and CJS builds. The `exports` field in `package.json` routes each format automatically — no configuration needed.
+
+## Available exports
+
+Everything exported from `layout-sans`:
+
+**Core**
+
+| Export | Description |
+|---|---|
+| `createLayout(root, options?)` | Create a `LayoutEngine` for a node tree. |
+| `LayoutEngine` | The layout engine class. |
+
+**Node types** (TypeScript only)
+
+| Export | Description |
+|---|---|
+| `Node` | Union of all node types. |
+| `FlexNode`, `BoxNode`, `TextNode` | Individual node interfaces. |
+| `GridNode`, `MagazineNode` | Container node interfaces. |
+| `AbsoluteNode`, `LinkNode`, `HeadingNode` | Positioning and semantic interfaces. |
+
+**Output types**
+
+| Export | Description |
+|---|---|
+| `BoxRecord` | Single output record with `nodeId`, `x`, `y`, `width`, `height`. |
+| `TextLineData` | Sub-glyph line data for text and heading nodes. |
+| `LayoutOptions` | Options passed to `createLayout()`. |
+
+**Interactive text (v0.2+)**
+
+| Export | Description |
+|---|---|
+| `InteractionBridge` | Coordinates clipboard, search, and the shadow a11y tree. |
+| `attachMouseHandlers` | Attaches selection drag, link click, and word-select to a canvas. |
+| `paintSelection` | Paints selection highlight rectangles onto a canvas context. |
+| `paintSearchHighlights` | Paints search match highlights onto a canvas context. |
+| `paintFocusRing` | Paints a focus indicator around a focused node. |
+| `charRangeToRect` | Converts char offset range to a pixel rect using TextLineData. |
+| `SpatialIndex` | Packed R-Tree for sub-millisecond hit-testing. |
+| `SelectionState` | Tracks anchor/focus cursor positions. |
+| `LayoutSearch` | Full-text search over the layout tree. |
+| `ShadowSemanticTree` | Virtualized accessibility DOM pool. |
+| `FocusController` | Tracks keyboard focus state for shadow link elements. |
+| `resolvePixelToCursor` | Converts canvas pixel to sub-glyph `SelectionCursor`. |
+| `normalizeSelection` | Normalizes a `SelectionRange` to document order. |
+| `getSelectedText` | Extracts plain text from a `SelectionRange`. |
+| `charOffsetToCursor` | Converts char offset to `SelectionCursor`. |
+| `segmentIndexToCursor` | Converts segment/grapheme triple to `SelectionCursor`. |
+| `segmentWidthOnLine` | Returns pixel width of a segment on a visual line. |
+| `cursorToCharOffset` | Converts `SelectionCursor` to linear char offset. |
+| `expandToWordBoundaries` | Expands a cursor to the surrounding word. |
+| `BUFFER_VIEWPORTS` | Constant: number of viewport heights buffered by the shadow tree (3). |
+| `MAX_SHADOW_NODES` | Constant: maximum simultaneously-mounted shadow DOM nodes (600). |
+
+**Type exports**
+
+| Export | Description |
+|---|---|
+| `InteractionOptions` | Options for `InteractionBridge` constructor. |
+| `SearchOptions` | Per-query options for `LayoutSearch.search()`. |
+| `SearchConstructorOptions` | Constructor options for `LayoutSearch`. |
+| `SearchMatchRect` | A single search match with its pixel rect. |
+| `MouseHandlerOptions` | Options for `attachMouseHandlers()`. |
+| `TextLayoutSource` | Structural interface satisfied by `LayoutEngine`. |
+| `BBox` | Axis-aligned bounding box used by `SpatialIndex.queryRect()`. |
+| `SelectionCursor` | Sub-glyph cursor position. |
+| `SelectionRange` | Anchor + focus cursor pair. |
+| `TextLineData` | Per-node line data from Pretext. |
+
+<Tip>
+  You only need the interactive exports if you are building a canvas-based text renderer with selection and search. For pure layout computation, `createLayout` is all you need.
+</Tip>
+
+## Runtime compatibility
+
+| Runtime | Supported |
+|---|---|
+| Node.js >= 18 | ✅ |
+| Bun | ✅ |
+| Deno | ✅ |
+| Cloudflare Workers | ✅ |
+| Browser (ESM) | ✅ |
+| Node.js < 18 | ❌ |
+
+The interactive text features (`InteractionBridge`, `attachMouseHandlers`, paint helpers) require a browser canvas context. The core layout engine — `createLayout` and `compute()` — runs in all environments including Node.js, Bun, and Cloudflare Workers with no browser APIs.

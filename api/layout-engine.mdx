@@ -1,0 +1,398 @@
+---
+title: 'LayoutEngine'
+description: 'The main layout orchestrator. Computes positions, manages the spatial index, and owns the selection state.'
+---
+
+`LayoutEngine` takes a node tree and produces a flat array of positioned [`BoxRecord`](/api/box-record) objects. It also manages the R-Tree spatial index for hit-testing, per-node text line data for selection, and programmatic selection state.
+
+You don't instantiate `LayoutEngine` directly — use [`createLayout()`](/api/create-layout) to get an instance.
+
+```ts
+import { createLayout } from 'layout-sans'
+
+const engine = createLayout(root, options?)
+```
+
+---
+
+## Methods
+
+### compute()
+
+```ts
+engine.compute(): BoxRecord[]
+```
+
+Runs the layout algorithm over the node tree. Returns a flat array of [`BoxRecord`](/api/box-record) objects in depth-first tree order — one record per node.
+
+On every call, `compute()`:
+
+- Clears and repopulates `textLineMap` for all text and heading nodes (requires Pretext)
+- Repopulates the internal ordered text-node ID list
+- **Invalidates the spatial index** — call `buildIndex()` again after re-computing
+
+```ts
+const boxes = engine.compute()
+// [
+//   { nodeId: '0',   x: 0,   y: 0, width: 800, height: 600, nodeType: 'flex' },
+//   { nodeId: '0.0', x: 0,   y: 0, width: 544, height: 600, nodeType: 'box'  },
+//   { nodeId: '0.1', x: 560, y: 0, width: 240, height: 600, nodeType: 'box'  },
+// ]
+```
+
+<Warning>
+  Call `await document.fonts.ready` before `compute()` in browser environments. If fonts are still downloading when `compute()` runs, glyph widths are measured against the fallback font and stored incorrectly in `textLineMap`. Selection highlights and search results will land at shifted positions once the real font paints.
+</Warning>
+
+---
+
+### usePretext()
+
+```ts
+engine.usePretext(mod: typeof import('@chenglou/pretext')): this
+```
+
+Injects the `@chenglou/pretext` module for synchronous text measurement. Returns `this`, so it can be chained directly off `createLayout()`.
+
+Must be called **before** `compute()` for text selection support to work. Without Pretext, text and heading nodes are still measured and positioned, but `textLineMap` entries are not created and selection is unavailable.
+
+<ParamField path="mod" type="typeof import('@chenglou/pretext')" required>
+  The imported Pretext module. Pass the entire namespace import — `import * as pretext from '@chenglou/pretext'`.
+</ParamField>
+
+```ts
+import * as pretext from '@chenglou/pretext'
+
+const engine = createLayout(root).usePretext(pretext)
+const boxes  = engine.compute()
+```
+
+---
+
+### buildIndex()
+
+```ts
+engine.buildIndex(): Promise<void>
+```
+
+Builds a packed R-Tree spatial index from the most recent `compute()` result. Returns a `Promise` that resolves when the index is ready.
+
+- Runs off the critical path using `requestIdleCallback` (falls back to `setTimeout` when `requestIdleCallback` is unavailable)
+- Hit-tests that arrive via `queryPoint()` before the index resolves are queued and automatically replayed once `buildIndex()` completes
+- Must be called again after every `compute()` call — `compute()` invalidates the previous index
+
+```ts
+const boxes = engine.compute()
+await engine.buildIndex()
+
+// Index is ready — hit-tests now resolve synchronously
+const hits = await engine.queryPoint(clientX, clientY)
+```
+
+<Tip>
+  You don't need to `await` `buildIndex()` before continuing. Hit-tests are queued automatically, so you can fire `buildIndex()` and `queryPoint()` in any order.
+</Tip>
+
+---
+
+### queryPoint()
+
+```ts
+engine.queryPoint(x: number, y: number, maxResults?: number): Promise<string[]>
+```
+
+Asynchronous hit-test at canvas coordinates. Returns a `Promise` that resolves to an array of `nodeId` strings for boxes at that point, from topmost to bottommost.
+
+If the spatial index is not ready yet, the query is queued and resolves automatically after `buildIndex()` completes.
+
+<ParamField path="x" type="number" required>
+  World X coordinate in canvas space. If the canvas scrolls, add `scrollY` (horizontal scroll) before passing.
+</ParamField>
+
+<ParamField path="y" type="number" required>
+  World Y coordinate in canvas space. Add `scrollY` to convert from viewport coordinates to world coordinates.
+</ParamField>
+
+<ParamField path="maxResults" type="number" default="1">
+  Maximum number of node IDs to return. Defaults to `1` (only the topmost hit).
+</ParamField>
+
+```ts
+canvas.addEventListener('mousemove', async (e) => {
+  const rect = canvas.getBoundingClientRect()
+  const x = e.clientX - rect.left
+  const y = e.clientY - rect.top + scrollY  // add scroll offset
+
+  const hits = await engine.queryPoint(x, y)
+  if (hits.length > 0) {
+    console.log('hit node:', hits[0])
+  }
+})
+```
+
+---
+
+### getAllRecords()
+
+```ts
+engine.getAllRecords(): BoxRecord[]
+```
+
+Returns all [`BoxRecord`](/api/box-record) objects from the most recent `compute()` call, in depth-first tree-traversal order. This is the same array returned directly by `compute()`.
+
+```ts
+const engine = createLayout(root)
+engine.compute()
+
+const all = engine.getAllRecords()
+const recordMap = new Map(all.map(r => [r.nodeId, r]))
+```
+
+---
+
+### getTextLineData()
+
+```ts
+engine.getTextLineData(nodeId: string): TextLineData | null
+```
+
+Returns the [`TextLineData`](/api/box-record#textlinedata) for a specific text or heading node. Returns `null` for non-text nodes, or when `usePretext()` was not called before `compute()`.
+
+<ParamField path="nodeId" type="string" required>
+  The `nodeId` of the text or heading node to look up.
+</ParamField>
+
+```ts
+const tld = engine.getTextLineData('0.1.2')
+if (tld) {
+  console.log(`${tld.lines.length} lines, lineHeight ${tld.lineHeight}px`)
+}
+```
+
+---
+
+### getOrderedTextNodeIds()
+
+```ts
+engine.getOrderedTextNodeIds(): readonly string[]
+```
+
+Returns the `nodeId` of every text and heading node in the layout tree, in depth-first document order. Populated during `compute()`. Used by `paintSelection` and select-all operations.
+
+```ts
+// Select all text in the document
+const ids = engine.getOrderedTextNodeIds()
+if (ids.length > 0) {
+  const firstId = ids[0]!
+  const lastId  = ids[ids.length - 1]!
+  const lastTld = engine.getTextLineData(lastId)!
+  const lastLen = lastTld.lines.reduce((n, l) => n + l.text.length, 0)
+  engine.setSelection(firstId, 0, lastId, lastLen)
+}
+```
+
+---
+
+### setSelection()
+
+```ts
+engine.setSelection(
+  startNodeId: string,
+  startChar:   number,
+  endNodeId:   string,
+  endChar:     number,
+): void
+```
+
+Programmatically sets the selection to a character range. Offsets are grapheme-counted (not byte or code-unit counted).
+
+No-op if either node ID is not found in `textLineMap`. Requires `usePretext()` to have been called before `compute()`.
+
+<ParamField path="startNodeId" type="string" required>
+  Node ID where the selection starts.
+</ParamField>
+
+<ParamField path="startChar" type="number" required>
+  Grapheme offset into `startNodeId`'s text where the selection anchor lands.
+</ParamField>
+
+<ParamField path="endNodeId" type="string" required>
+  Node ID where the selection ends. May be the same as `startNodeId` for a within-node selection.
+</ParamField>
+
+<ParamField path="endChar" type="number" required>
+  Grapheme offset into `endNodeId`'s text where the selection focus lands.
+</ParamField>
+
+```ts
+// Select characters 5–20 within a single text node
+engine.setSelection('0.0', 5, '0.0', 20)
+
+// Select from the start of one node to the middle of another
+engine.setSelection('0.0', 0, '0.2', 15)
+```
+
+---
+
+### clearSelection()
+
+```ts
+engine.clearSelection(): void
+```
+
+Clears the active selection. Equivalent to calling `engine.selection.clear()`.
+
+```ts
+canvas.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') engine.clearSelection()
+})
+```
+
+---
+
+### copySelectedText()
+
+```ts
+engine.copySelectedText(): Promise<boolean>
+```
+
+Copies the currently selected text to the OS clipboard via `navigator.clipboard.writeText`.
+
+Returns `false` when:
+
+- Nothing is selected
+- The Clipboard API is unavailable (non-secure context, or permission denied)
+
+Returns `true` on success.
+
+<Note>
+  `navigator.clipboard` requires a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts) (HTTPS or `localhost`). In non-secure HTTP contexts this will always return `false`.
+</Note>
+
+```ts
+canvas.addEventListener('keydown', async (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
+    const copied = await engine.copySelectedText()
+    if (!copied) console.warn('Nothing selected or clipboard unavailable')
+  }
+})
+```
+
+---
+
+### extractText()
+
+```ts
+engine.extractText(): string
+```
+
+Returns the full plain text of the layout tree in document order, with visual lines separated by newline characters (`\n`). Reads from `textLineMap` — requires `usePretext()` to have been called before `compute()`.
+
+```ts
+const text = engine.extractText()
+console.log(text)
+// "First paragraph line one\nfirst paragraph line two\nSecond paragraph..."
+```
+
+---
+
+## Properties
+
+<ResponseField name="selection" type="SelectionState">
+  The singleton selection state owned by this engine. Read by the canvas RAF loop and the Proxy Caret for painting selection highlights and the text cursor.
+
+  ```ts
+  const sel = engine.selection.get()  // SelectionRange | null
+  engine.selection.onChange((sel) => repaint())
+  ```
+</ResponseField>
+
+<ResponseField name="textLineMap" type="Map<string, TextLineData>">
+  Per-node segment and line data, keyed by `nodeId`. Populated during `compute()` for every text and heading node when Pretext is available. The selection engine reads this during `mousemove` without calling `measureText()`. See [`TextLineData`](/api/box-record#textlinedata).
+
+  ```ts
+  const tld = engine.textLineMap.get('0.1.2')
+  ```
+</ResponseField>
+
+<ResponseField name="spatialIndex" type="SpatialIndex | null">
+  The R-Tree spatial index. `null` until `buildIndex()` resolves. Prefer `queryPoint()` over reading this directly — `queryPoint()` handles the queuing behavior automatically.
+
+  ```ts
+  if (engine.spatialIndex) {
+    const hits = engine.spatialIndex.queryPoint(x, y)
+  }
+  ```
+</ResponseField>
+
+---
+
+## Full interactive text setup
+
+The following example wires up the complete v0.2 interactive text stack: layout, selection, search, accessibility, and mouse handlers.
+
+```ts
+import {
+  createLayout, InteractionBridge, attachMouseHandlers,
+  paintSelection, paintSearchHighlights, paintFocusRing,
+} from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+// 1. Wait for web fonts — glyph widths are read at compute() time
+await document.fonts.ready
+
+// 2. Build engine + spatial index
+const engine = createLayout(root).usePretext(pretext)
+const boxes  = engine.compute()
+const recordMap = new Map(boxes.map(r => [r.nodeId, r]))
+await engine.buildIndex()
+
+// 3. Mount InteractionBridge (clipboard, search, shadow a11y tree)
+const bridge = new InteractionBridge(canvas, engine, {
+  searchUI:          true,
+  onScrollTo:        (y) => { scrollY = y; repaint() },
+  requestRepaint:    repaint,
+  onSelectionChange: (text) => console.log('selected:', text),
+})
+
+// 4. Attach mouse handlers (selection drag, link click, double-click word select)
+const detach = attachMouseHandlers({
+  canvas,
+  engine,
+  getScrollY:     () => scrollY,
+  requestRepaint: repaint,
+})
+
+// 5. RAF loop — paint canvas, then sync bridge
+function loop() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  paintScene(ctx, boxes, scrollY)
+
+  const sel = engine.selection.get()
+  if (sel) {
+    paintSelection(
+      ctx, sel, recordMap,
+      engine.textLineMap, engine.getOrderedTextNodeIds(),
+      scrollY, canvas.height, '#6c7aff55',
+    )
+  }
+
+  if (bridge.search.isOpen) {
+    paintSearchHighlights(
+      ctx, bridge.search.matches, bridge.search.activeIndex,
+      scrollY, canvas.height,
+      'rgba(255,220,0,.4)', 'rgba(255,160,0,.7)',
+    )
+  }
+
+  bridge.sync(scrollY)  // always AFTER painting
+  requestAnimationFrame(loop)
+}
+requestAnimationFrame(loop)
+```
+
+<Note>
+  Call `bridge.sync(scrollY)` **after** painting every frame — calling it before painting can trigger a DOM layout recalculation that shifts the canvas position before `getBoundingClientRect()` is read.
+</Note>
+
+For full `InteractionBridge` options and the complete interactive setup, see the [InteractionBridge reference](/api/interaction-bridge).

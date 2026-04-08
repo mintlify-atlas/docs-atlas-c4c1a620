@@ -1,0 +1,112 @@
+---
+title: 'createLayout()'
+description: 'Create a LayoutEngine instance from a node tree.'
+---
+
+`createLayout` is the entry point for LayoutSans. It takes your root node and optional layout options, and returns a [LayoutEngine](/api/layout-engine) ready to compute positions.
+
+## Signature
+
+```ts
+function createLayout(root: Node, options?: LayoutOptions): LayoutEngine
+```
+
+## Parameters
+
+<ParamField path="root" type="Node" required>
+  The root node of your layout tree. Must be a valid `Node` — typically a `FlexNode` or `GridNode` that contains your full layout hierarchy.
+
+  The root node's `width` and `height` are used as the canvas dimensions unless overridden by `options`.
+</ParamField>
+
+<ParamField path="options" type="LayoutOptions">
+  Optional layout configuration.
+
+  <Expandable title="LayoutOptions properties">
+    <ParamField path="width" type="number">
+      Root width in pixels. Overrides `root.width` when provided.
+    </ParamField>
+
+    <ParamField path="height" type="number">
+      Root height in pixels. Overrides `root.height` when provided.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+## Return value
+
+Returns a [`LayoutEngine`](/api/layout-engine) instance. No layout computation happens until you call `engine.compute()`.
+
+<Note>
+  `width` and `height` in `options` take precedence over the corresponding fields on the root node. Use this when the canvas size is determined at runtime and you want to keep your node tree definition separate from its rendered dimensions.
+</Note>
+
+## Examples
+
+<CodeGroup>
+
+```ts Basic usage
+import { createLayout } from 'layout-sans'
+
+const engine = createLayout({
+  type: 'flex',
+  direction: 'row',
+  width: 800,
+  height: 600,
+  gap: 16,
+  children: [
+    { type: 'box', flex: 1 },
+    { type: 'box', width: 240 },
+  ],
+})
+
+const boxes = engine.compute()
+// [
+//   { nodeId: '0',   x: 0,   y: 0, width: 800, height: 600, nodeType: 'flex' },
+//   { nodeId: '0.0', x: 0,   y: 0, width: 544, height: 600, nodeType: 'box' },
+//   { nodeId: '0.1', x: 560, y: 0, width: 240, height: 600, nodeType: 'box' },
+// ]
+```
+
+```ts With LayoutOptions width/height
+import { createLayout } from 'layout-sans'
+
+// The canvas size comes from a ResizeObserver — override at runtime
+const engine = createLayout(
+  {
+    type: 'flex',
+    direction: 'column',
+    children: [
+      { type: 'box', height: 48 },
+      { type: 'box', flex: 1 },
+    ],
+  },
+  { width: 1200, height: 900 },
+)
+
+const boxes = engine.compute()
+```
+
+```ts Chained with usePretext()
+import { createLayout } from 'layout-sans'
+import * as pretext from '@chenglou/pretext'
+
+// Wait for web fonts before computing — glyph widths are read at compute() time
+await document.fonts.ready
+
+const engine = createLayout(root).usePretext(pretext)
+const boxes  = engine.compute()
+await engine.buildIndex()
+```
+
+</CodeGroup>
+
+## Next steps
+
+After calling `createLayout`, use the returned `LayoutEngine` to:
+
+- Call [`engine.compute()`](/api/layout-engine#compute) to run layout and get `BoxRecord[]`
+- Call [`engine.usePretext(mod)`](/api/layout-engine#usepretext) before `compute()` to enable text selection
+- Call [`engine.buildIndex()`](/api/layout-engine#buildindex) after `compute()` to enable spatial hit-testing
+
+See the [LayoutEngine reference](/api/layout-engine) for the full method and property API.

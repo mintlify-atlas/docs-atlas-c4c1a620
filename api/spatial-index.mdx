@@ -1,0 +1,208 @@
+---
+title: "SpatialIndex"
+description: "Static packed R-Tree for O(log n) spatial hit-testing over BoxRecord layouts."
+---
+
+`SpatialIndex` is a static, packed R-Tree built once from a `BoxRecord[]` array. It answers point and rectangle queries in O(log n) time — approximately 17 comparisons at 100,000 nodes, compared to an O(n) linear scan over the flat record list.
+
+The index uses Sort-Tile-Recursive (STR) packing with a branching factor of 16, backed by a single contiguous `Float32Array` with zero per-query allocations.
+
+<Note>
+  Most callers never construct `SpatialIndex` directly. Use `engine.buildIndex()` to build the index from the last `compute()` result, then call `engine.queryPoint()` for hit-testing — it queues requests automatically if the index is still building.
+</Note>
+
+## How it's created
+
+After calling `engine.compute()`, build the spatial index off the critical path:
+
+```ts
+const engine = createLayout(root).usePretext(pretext)
+const records = engine.compute()
+
+// Build index asynchronously (requestIdleCallback / setTimeout fallback).
+await engine.buildIndex()
+
+// Index is now ready. Direct access if needed:
+const index = engine.spatialIndex // SpatialIndex | null
+```
+
+`buildIndex()` runs via `requestIdleCallback` with a 100ms timeout fallback. Any hit-tests that arrive while the index is still building are queued and replayed automatically when it finishes.
+
+The index is invalidated on every `compute()` call. Always call `buildIndex()` again after re-running the layout.
+
+## Constructor
+
+```ts
+new SpatialIndex(records: BoxRecord[])
+```
+
+<ParamField path="records" type="BoxRecord[]" required>
+  The flat array of positioned records returned by `engine.compute()`. An empty array is valid — all queries will return `[]`.
+</ParamField>
+
+Construction is O(n log n) and takes under 15ms at 100,000 items on modern hardware. The constructor is synchronous and designed to be called inside `requestIdleCallback`.
+
+## Methods
+
+### queryPoint
+
+```ts
+queryPoint(x: number, y: number, maxResults?: number): string[]
+```
+
+Point hit-test. Returns the `nodeId`s of records whose bounding box contains the point `(x, y)`.
+
+<ParamField path="x" type="number" required>
+  World-space X coordinate (canvas pixels, with scroll offset already applied by the caller).
+</ParamField>
+
+<ParamField path="y" type="number" required>
+  World-space Y coordinate.
+</ParamField>
+
+<ParamField path="maxResults" type="number" default="1">
+  Maximum number of results to return. Defaults to `1` for the cursor hot path. Pass `Infinity` or a higher number to collect all overlapping nodes.
+</ParamField>
+
+<ResponseField name="returns" type="string[]">
+  Array of `nodeId` strings for hit records, in depth-first tree order. Empty array when there are no hits.
+</ResponseField>
+
+Complexity: O(log₁₆ n) in the best case (non-overlapping layout). O(k · log n) when `k` records overlap the query point.
+
+---
+
+### queryRect
+
+```ts
+queryRect(bbox: BBox): string[]
+```
+
+Rectangular range query. Returns all `nodeId`s whose bounding box overlaps the given `BBox`. Two bounding boxes overlap if they share any area, including touching edges.
+
+<ParamField path="bbox" type="BBox" required>
+  <Expandable title="BBox properties">
+    <ResponseField name="minX" type="number" required>Left edge.</ResponseField>
+    <ResponseField name="minY" type="number" required>Top edge.</ResponseField>
+    <ResponseField name="maxX" type="number" required>Right edge.</ResponseField>
+    <ResponseField name="maxY" type="number" required>Bottom edge.</ResponseField>
+  </Expandable>
+</ParamField>
+
+<ResponseField name="returns" type="string[]">
+  All `nodeId`s whose bounding boxes overlap the query rectangle. No `maxResults` limit — all overlapping nodes are returned.
+</ResponseField>
+
+---
+
+### getRecord
+
+```ts
+getRecord(nodeId: string): BoxRecord | null
+```
+
+O(1) lookup of the original `BoxRecord` by `nodeId`.
+
+<ParamField path="nodeId" type="string" required>
+  The node ID to look up.
+</ParamField>
+
+<ResponseField name="returns" type="BoxRecord | null">
+  The original `BoxRecord` passed to the constructor, or `null` if the ID was not present.
+</ResponseField>
+
+## Types
+
+### BBox
+
+```ts
+interface BBox {
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+}
+```
+
+Axis-aligned bounding box used by `queryRect`. Coordinates are in world-space pixels.
+
+## Performance
+
+The index uses a flat `Float32Array` layout where every node occupies exactly five floats — `[minX, minY, maxX, maxY, data]`. This eliminates GC pressure during queries.
+
+| Scenario | Comparisons |
+|---|---|
+| 100,000 nodes, no overlap | ~17 (depth ≤ 5, branching factor 16) |
+| O(n) linear scan | 100,000 |
+
+Queries use a stack-based DFS with a pre-allocated 128-slot stack, avoiding any heap allocation on the hot path.
+
+## Preferred usage pattern
+
+<Tip>
+  Prefer `engine.queryPoint(x, y)` over `engine.spatialIndex.queryPoint(x, y)` directly. The engine's async wrapper queues requests if the index is still building and resolves them automatically.
+</Tip>
+
+<CodeGroup>
+
+```ts mousemove hit-testing (recommended)
+canvas.addEventListener('mousemove', async (e) => {
+  const rect = canvas.getBoundingClientRect()
+  const worldX = e.clientX - rect.left
+  const worldY = e.clientY - rect.top + scrollY
+
+  // engine.queryPoint queues the request if the index isn't ready yet.
+  const [nodeId] = await engine.queryPoint(worldX, worldY)
+
+  if (nodeId) {
+    canvas.style.cursor = 'text'
+    const tld = engine.getTextLineData(nodeId)
+    // ...resolve cursor, start selection, etc.
+  } else {
+    canvas.style.cursor = 'default'
+  }
+})
+```
+
+```ts direct index access (advanced)
+// Only safe after awaiting engine.buildIndex().
+await engine.buildIndex()
+
+const index = engine.spatialIndex!
+
+canvas.addEventListener('mousemove', (e) => {
+  const rect = canvas.getBoundingClientRect()
+  const worldX = e.clientX - rect.left
+  const worldY = e.clientY - rect.top + scrollY
+
+  // Synchronous — no promise overhead once the index is ready.
+  const [nodeId] = index.queryPoint(worldX, worldY)
+  // ...
+})
+```
+
+</CodeGroup>
+
+## Rebuilding after layout changes
+
+The index is tied to a specific `compute()` result. Whenever the layout changes, recompute and rebuild:
+
+```ts
+// After any data change that requires a re-layout:
+engine.compute()
+bridge.rebuild()
+
+// Rebuild the index in the background.
+engine.buildIndex().then(() => {
+  console.log('Spatial index ready')
+})
+```
+
+## Exports
+
+`SpatialIndex` and `BBox` are exported from `layout-sans` for advanced use cases (e.g. building a secondary index over a filtered subset of records):
+
+```ts
+import { SpatialIndex } from 'layout-sans'
+import type { BBox } from 'layout-sans'
+```

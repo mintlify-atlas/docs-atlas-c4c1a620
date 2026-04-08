@@ -1,0 +1,190 @@
+---
+title: 'Grid layout'
+description: 'Divide available space into uniform equal-size cells arranged in columns or rows.'
+---
+
+A `GridNode` splits its container into a regular grid of equal-size cells and places children into those cells in document order. Unlike CSS Grid there are no named template areas or spanning cells in the current version — every cell receives the same dimensions.
+
+The engine supports two operating modes:
+
+- **Column-based** — set `columns` to define the number of equal-width columns. Rows are added automatically as children overflow.
+- **Row-based** — set `rows` to define the number of equal-height rows. Columns are added automatically.
+
+When neither `columns` nor `rows` is set the grid falls back to a single-column layout.
+
+## Interface
+
+```ts
+interface GridNode extends BaseNode {
+  type: 'grid'
+  columns?: number
+  rows?: number
+  gap?: number
+  rowGap?: number
+  columnGap?: number
+  // BaseNode (inherited — see Flex for full list)
+  id?: string
+  width?: number
+  height?: number
+  minWidth?: number
+  maxWidth?: number
+  minHeight?: number
+  maxHeight?: number
+  padding?: number
+  paddingTop?: number
+  paddingRight?: number
+  paddingBottom?: number
+  paddingLeft?: number
+  margin?: number
+  marginTop?: number
+  marginRight?: number
+  marginBottom?: number
+  marginLeft?: number
+  flex?: number
+  flexShrink?: number
+  flexBasis?: number
+  children?: Node[]
+}
+```
+
+## Properties
+
+### Grid layout
+
+<ParamField path="type" type='"grid"' required>
+  Node discriminator. Must be `'grid'`.
+</ParamField>
+
+<ParamField path="columns" type="number">
+  Number of equal-width columns. The available inner width (after padding) is divided by this count with `columnGap` subtracted between cells. Children fill left-to-right, wrapping to the next row automatically.
+
+  When `height` is also set, the engine distributes the remaining height equally across all rows. When `height` is omitted, the engine measures each row's tallest child and uses that height for every cell.
+</ParamField>
+
+<ParamField path="rows" type="number">
+  Number of equal-height rows. The available inner height is divided by this count with `rowGap` subtracted between cells. Children fill top-to-bottom, adding columns automatically.
+
+  Both `width` and `height` should be set when using `rows` so the engine can derive cell dimensions.
+</ParamField>
+
+<ParamField path="gap" type="number">
+  Uniform gap in pixels between all cells on both axes. Overridden per-axis by `rowGap` or `columnGap`.
+</ParamField>
+
+<ParamField path="rowGap" type="number">
+  Gap in pixels between rows. Overrides `gap` on the vertical axis.
+</ParamField>
+
+<ParamField path="columnGap" type="number">
+  Gap in pixels between columns. Overrides `gap` on the horizontal axis.
+</ParamField>
+
+<ParamField path="children" type="Node[]">
+  Child nodes placed into cells in document order, left-to-right then top-to-bottom (column mode) or top-to-bottom then left-to-right (row mode).
+</ParamField>
+
+### Inherited from BaseNode
+
+<ParamField path="width" type="number">
+  Container width in pixels. Required unless this grid is a flex child that will be sized by its parent.
+</ParamField>
+
+<ParamField path="height" type="number">
+  Container height in pixels. Required when using `rows`. Optional when using `columns` — the engine auto-sizes to content when omitted.
+</ParamField>
+
+<ParamField path="padding" type="number">
+  Uniform inner padding in pixels. Reduces the inner area available for cells.
+</ParamField>
+
+<ParamField path="paddingTop" type="number">Top padding in pixels.</ParamField>
+<ParamField path="paddingRight" type="number">Right padding in pixels.</ParamField>
+<ParamField path="paddingBottom" type="number">Bottom padding in pixels.</ParamField>
+<ParamField path="paddingLeft" type="number">Left padding in pixels.</ParamField>
+
+<ParamField path="margin" type="number">Uniform outer margin in pixels.</ParamField>
+<ParamField path="marginTop" type="number">Top margin in pixels.</ParamField>
+<ParamField path="marginRight" type="number">Right margin in pixels.</ParamField>
+<ParamField path="marginBottom" type="number">Bottom margin in pixels.</ParamField>
+<ParamField path="marginLeft" type="number">Left margin in pixels.</ParamField>
+
+<ParamField path="flex" type="number">
+  Flex-grow factor when this grid is a direct child of a `FlexNode`.
+</ParamField>
+
+<ParamField path="flexShrink" type="number" default="1">
+  Flex-shrink weight when this grid is a direct child of a `FlexNode`.
+</ParamField>
+
+<ParamField path="flexBasis" type="number">
+  Initial main-axis size before grow/shrink when this grid is a direct child of a `FlexNode`.
+</ParamField>
+
+## Examples
+
+<CodeGroup>
+
+```ts Three-column card grid
+import { createLayout } from 'layout-sans'
+
+const cards = Array.from({ length: 6 }, () => ({
+  type: 'box' as const,
+  // Cell dimensions are computed by the engine — no width/height needed here.
+}))
+
+const boxes = createLayout({
+  type: 'grid',
+  columns: 3,
+  width: 960,
+  gap: 24,
+  padding: 32,
+  children: cards,
+}).compute()
+
+// Engine divides (960 - 32*2 - 24*2) / 3 = 277.3px per cell.
+```
+
+```ts Fixed 2×3 row grid
+import { createLayout } from 'layout-sans'
+
+// 6 children placed column-first (top-to-bottom, then next column).
+const items = Array.from({ length: 6 }, (_, i) => ({
+  type: 'box' as const,
+  id: `item-${i}`,
+}))
+
+const boxes = createLayout({
+  type: 'grid',
+  rows: 3,
+  width: 800,
+  height: 600,
+  gap: 16,
+  children: items,
+}).compute()
+```
+
+```ts Grid with per-axis gaps
+import { createLayout } from 'layout-sans'
+
+const boxes = createLayout({
+  type: 'grid',
+  columns: 4,
+  width: 1024,
+  columnGap: 20,
+  rowGap: 40,   // tighter columns, more breathing room between rows
+  children: Array.from({ length: 12 }, () => ({ type: 'box' as const })),
+}).compute()
+```
+
+</CodeGroup>
+
+## Current limitations
+
+<Note>
+The following features are on the roadmap but not yet implemented:
+
+- **Named template areas** — `grid-template-areas` style named regions are planned for **v0.3**.
+- **Cell spanning** — items cannot span multiple rows or columns yet; full CSS Grid span syntax is planned for **v0.4**.
+- **Mixed cell sizes** — all cells in a given grid are uniform. For layouts with cells of different sizes, use a `FlexNode` with `wrap: true` and explicit child widths.
+- **RTL layout** — planned for v0.4.
+</Note>
